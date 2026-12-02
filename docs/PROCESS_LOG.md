@@ -238,6 +238,23 @@ _No team test results recorded yet._
 - Status: A13 (field names match) looks consistent from this run but stays UNVERIFIED until the
   team runs two laptops. Everything else is unchanged.
 
+### 2026-12-02: Map pool and prop physics on the server (build only, not a test result)
+- Built by: Henry with Claude. Decided by Henry: a fixed map by default (`open-table`) with random
+  as an opt-in, a host map lock (`setMap`) plus a `-map` flag, and a `map_id` column in the timing
+  CSV. The last three land in the next chunk; nothing is sent to browsers yet.
+- What was built: `server/maps` loads `public/maps.json` (the same file the client draws), checks
+  every map's geometry with Holden's rules, and picks with no immediate repeat. `server/game` takes
+  a map layout: spawns, and props that shells bounce off (flat faces like a wall, rounded corners
+  reflecting about the corner's normal, one bounce ID per contact, a prop–wall crease counts once)
+  and tanks cannot drive into (they slide along faces and around corners). A barrel inside a prop
+  follows the wall rule: the shooter is knocked out. A shell sliding along a face or grazing a
+  corner tangentially is not a bounce.
+- What Claude checked: `go test -race ./...` passes. Face, corner, graze, crease and wall-then-prop
+  cases each have an expected contact point. A shell fired at 52 angles never ends a step inside a
+  prop. Tanks never overlap a prop after any step. The embedded five-map pool loads.
+- Also fixed: a flaky data race in the web tests' logger (test code only).
+- Not yet done: the server doesn't choose maps or send `start.map` yet. A17/A18 stay UNVERIFIED.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.

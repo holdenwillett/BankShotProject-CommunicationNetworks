@@ -5,7 +5,10 @@
 // run is fully deterministic.
 package game
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 const (
 	// cornerEps treats wall contacts this close together in time as one
@@ -93,26 +96,58 @@ type Events struct {
 	Result  *Result
 }
 
+// Box is a solid, axis-aligned prop centered at X, Y: Length along x and Width
+// along y. Shells bounce off it and tanks cannot drive into it.
+type Box struct {
+	X, Y          float64
+	Length, Width float64
+}
+
+// Spawn places a tank at the start of a round.
+type Spawn struct {
+	ID      string
+	X, Y    float64
+	Heading float64
+}
+
+// Layout is a map's geometry. The zero value is the open arena with the
+// default spawns.
+type Layout struct {
+	Spawns []Spawn
+	Boxes  []Box
+}
+
+// DefaultSpawns are P1 and P2's places when a layout names none.
+var DefaultSpawns = []Spawn{
+	{ID: "P1", X: 160, Y: 270, Heading: 0},
+	{ID: "P2", X: 800, Y: 270, Heading: math.Pi},
+}
+
 // World is the simulation state of one round.
 type World struct {
 	Cfg    Config
 	Time   float64
 	Tanks  []*Tank
 	Shells []*Shell
+	Boxes  []Box
 
 	nextShellID int
 	result      *Result
 }
 
-// NewWorld places P1 and P2 at their spawns.
-func NewWorld(cfg Config) *World {
-	return &World{
-		Cfg: cfg,
-		Tanks: []*Tank{
-			{ID: "P1", X: 160, Y: 270, Heading: 0, Alive: true, lastFireAt: math.Inf(-1)},
-			{ID: "P2", X: 800, Y: 270, Heading: math.Pi, Alive: true, lastFireAt: math.Inf(-1)},
-		},
+// NewWorld builds a round on layout: its props, and P1 and P2 at its spawns
+// (DefaultSpawns when it has none).
+func NewWorld(cfg Config, layout Layout) *World {
+	spawns := layout.Spawns
+	if len(spawns) == 0 {
+		spawns = DefaultSpawns
 	}
+	w := &World{Cfg: cfg, Boxes: slices.Clone(layout.Boxes)}
+	for _, sp := range spawns {
+		w.Tanks = append(w.Tanks, &Tank{ID: sp.ID, X: sp.X, Y: sp.Y, Heading: sp.Heading, Alive: true,
+			lastFireAt: math.Inf(-1)})
+	}
+	return w
 }
 
 // Tank returns the tank with the given ID, or nil.
@@ -154,6 +189,12 @@ func (w *World) Fire(id string) (*Shell, bool) {
 	c := w.Cfg
 	d := c.TankRadius + c.ShellRadius + barrelGap
 	cos, sin := math.Cos(t.Heading), math.Sin(t.Heading)
+	// A barrel inside a prop: the shell starts where its center first touches
+	// the prop along the barrel, so its first Step bounces it straight back
+	// (the same rule as firing point-blank into a wall).
+	if pc, ok := w.firstBoxContact(t.X, t.Y, cos, sin, c.ShellRadius); ok && pc.t < d {
+		d = pc.t
+	}
 	// Clamp into the arena: a tank flush against a wall still fires, and the
 	// shell's first Step registers the immediate wall contact.
 	x := clamp(t.X+cos*d, c.ShellRadius, c.Width-c.ShellRadius)
@@ -209,37 +250,43 @@ func (w *World) moveTanks(dt float64) {
 	}
 }
 
-// unblock returns where t may move instead of (x, y) so that it does not
-// overlap another live tank. An overlapping target is pushed back out along
-// the line between the centers to exactly touching distance, which stops a
-// head-on drive and lets an off-center one slide around. Tanks never push
-// each other. If the pushed-out point is outside the arena, t stays put.
+// unblock returns where t may move instead of (x, y) so that it overlaps
+// neither the other live tank nor a prop. An overlapping target is pushed back
+// out to touching distance (along the line between tank centers, or from a
+// prop's nearest point), which stops a head-on drive and lets an off-center
+// one slide along or around. Tanks never push each other. If the result still
+// does not fit (squeezed, or pushed out of the arena), t stays put.
 func (w *World) unblock(t *Tank, x, y float64) (float64, float64) {
-	c := w.Cfg
-	minDist := 2 * c.TankRadius
+	R := w.Cfg.TankRadius
 	for _, o := range w.Tanks {
 		if o == t || !o.Alive {
 			continue
 		}
 		dx, dy := x-o.X, y-o.Y
 		dist := math.Hypot(dx, dy)
-		if dist >= minDist {
+		if dist >= 2*R {
 			continue
 		}
 		if dist == 0 {
 			return t.X, t.Y
 		}
-		x, y = o.X+dx/dist*minDist, o.Y+dy/dist*minDist
-		if x < c.TankRadius || x > c.Width-c.TankRadius || y < c.TankRadius || y > c.Height-c.TankRadius {
+		x, y = o.X+dx/dist*2*R, o.Y+dy/dist*2*R
+	}
+	for _, b := range w.Boxes {
+		var ok bool
+		if x, y, ok = pushOutOfBox(b, x, y, R); !ok {
 			return t.X, t.Y
 		}
+	}
+	if !w.fits(t, x, y) {
+		return t.X, t.Y
 	}
 	return x, y
 }
 
 // moveShell sweeps s through dt seconds. At each contact along the path it
-// either reflects off a wall and spends the remaining time, or stops at a tank
-// and returns the hit. Bounces are appended to out.
+// either reflects off a wall or prop and spends the remaining time, or stops at
+// a tank and returns the hit. Bounces are appended to out.
 func (w *World) moveShell(s *Shell, dt float64, out []Bounce) ([]Bounce, *Hit) {
 	r := w.Cfg.ShellRadius
 	minX, maxX := r, w.Cfg.Width-r
@@ -251,30 +298,45 @@ func (w *World) moveShell(s *Shell, dt float64, out []Bounce) ([]Bounce, *Hit) {
 		// it is moving away from has no contact (zero-time contacts ignored).
 		tx := timeToWall(s.X, s.VX, minX, maxX)
 		ty := timeToWall(s.Y, s.VY, minY, maxY)
-		tWall := math.Min(tx, ty)
+		prop, hasProp := w.firstBoxContact(s.X, s.Y, s.VX, s.VY, r)
+		tProp := math.Inf(1)
+		if hasProp {
+			tProp = prop.t
+		}
+		t := math.Min(math.Min(tx, ty), tProp)
 
-		if tank, tTank := w.firstTankContact(s); tank != nil && tTank <= tWall && tTank <= remaining {
+		if tank, tTank := w.firstTankContact(s); tank != nil && tTank <= t && tTank <= remaining {
 			s.X += s.VX * tTank
 			s.Y += s.VY * tTank
 			return out, &Hit{ShellID: s.ID, Shooter: s.Owner, Victim: tank.ID, At: elapsed + tTank}
 		}
-		if tWall > remaining {
+		if t > remaining {
 			break
 		}
-		s.X += s.VX * tWall
-		s.Y += s.VY * tWall
-		if tx <= tWall+cornerEps {
+		// Every surface touched at this moment counts as one bounce: a wall
+		// corner, or the crease where a prop meets a wall.
+		propHit := tProp <= t+cornerEps
+		if propHit {
+			s.X, s.Y = prop.x, prop.y
+		} else {
+			s.X += s.VX * t
+			s.Y += s.VY * t
+		}
+		if tx <= t+cornerEps {
 			s.X = wallAt(s.VX, minX, maxX)
 			s.VX = -s.VX
 		}
-		if ty <= tWall+cornerEps {
+		if ty <= t+cornerEps {
 			s.Y = wallAt(s.VY, minY, maxY)
 			s.VY = -s.VY
+		}
+		if propHit {
+			s.VX, s.VY = reflect(s.VX, s.VY, prop.nx, prop.ny)
 		}
 		// From here on the shooter is a valid target, even within this step.
 		s.Bounced = true
 		out = append(out, Bounce{ShellID: s.ID, Owner: s.Owner, X: s.X, Y: s.Y, VX: s.VX, VY: s.VY})
-		elapsed += tWall
+		elapsed += t
 	}
 	remaining := dt - elapsed
 	s.X += s.VX * remaining

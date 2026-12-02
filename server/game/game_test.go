@@ -13,7 +13,7 @@ const (
 func near(a, b float64) bool { return math.Abs(a-b) < eps }
 
 func emptyWorld() *World {
-	w := NewWorld(DefaultConfig())
+	w := NewWorld(DefaultConfig(), Layout{})
 	return w
 }
 

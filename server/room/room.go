@@ -329,7 +329,7 @@ func (r *Room) startRound() {
 	r.activeDelay = r.nextDelay
 	r.phase = proto.RoomPlaying
 	r.tick = 0
-	r.world = game.NewWorld(r.cfg.Game)
+	r.world = game.NewWorld(r.cfg.Game, game.Layout{}) // maps chunk M2 passes the round's map
 	if ts := r.cfg.TestShell; ts != nil {
 		r.world.AddShell(seatIDs[0], ts.X, ts.Y, ts.VX, ts.VY)
 	}

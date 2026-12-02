@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -62,12 +63,27 @@ func setupWith(t *testing.T, tweak func(*handler)) (url string, rows chanSink, s
 		default:
 		}
 	}
-	h := NewHandler(ctx, hub, static, func() time.Duration { return time.Since(start) }, t.Logf, onSent)
+	// The server logs from connection goroutines that can outlive the test
+	// (httptest does not wait for hijacked WebSockets), and logging to a
+	// finished test is a data race. Stop forwarding once cleanup starts.
+	var logMu sync.Mutex
+	logDone := false
+	logf := func(format string, args ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		if !logDone {
+			t.Logf(format, args...)
+		}
+	}
+	h := NewHandler(ctx, hub, static, func() time.Duration { return time.Since(start) }, logf, onSent)
 	if tweak != nil {
 		tweak(h.(*handler))
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
+		logMu.Lock()
+		logDone = true
+		logMu.Unlock()
 		cancel()
 		srv.Close()
 		<-hubDone
