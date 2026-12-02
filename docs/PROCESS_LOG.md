@@ -117,6 +117,16 @@ _No team test results recorded yet._
   analysis needs to discuss.
 - Not yet done: two physical laptops, real browsers, camera. Still UNVERIFIED for every assumption.
 
+### 2026-12-01: Results summary and submission ZIP (build only, not a test result)
+- Built by: Henry with Claude
+- What was built: `cmd/summarize` / `make summary` prints the §7 log columns (complete/attempted,
+  median and range of `delta_ms`, difference from the 0 ms median) and the queue's actual hold per
+  requested hold. `make zip TEAM=<prefix>` packages committed source plus the four binaries.
+- What Claude checked: `go test -race ./...` passes. `make summary` on the Dec 1 homelab smoke-run logs
+  gives 100 ms: 3/3, median 99.3 (99.0 to 100.4). A test ZIP extracted on this laptop built from
+  source and its Linux binary served the page.
+- Not yet done: the team prefix for file names is unknown; real experiment data.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.

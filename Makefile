@@ -2,12 +2,21 @@
 
 PLATFORMS := linux/amd64 darwin/arm64 darwin/amd64 windows/amd64
 BUILD     := CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"
+BINS      := $(foreach p,$(PLATFORMS),dist/bankshot-$(subst /,-,$(p))$(if $(findstring windows,$(p)),.exe))
 
-.PHONY: help test dist homelab homelab-status homelab-logs homelab-fetch homelab-uninstall
+# Assigned team-number prefix for submitted files, e.g. make zip TEAM=Team07_
+TEAM ?=
+ZIP  := dist/$(TEAM)bankshot-code.zip
+# Folder (or files) for make summary
+LOGS ?= logs/homelab
+
+.PHONY: help test dist zip summary homelab homelab-status homelab-logs homelab-fetch homelab-uninstall
 
 help:
 	@echo "make test               go vet + go test -race"
 	@echo "make dist               binaries for Linux, macOS (arm64, amd64) and Windows in dist/"
+	@echo "make zip TEAM=Team07_   committed source + binaries in dist/<TEAM>bankshot-code.zip"
+	@echo "make summary            results tables from logs/homelab (LOGS=... for another folder)"
 	@echo "make homelab            build for the Mac mini and (re)start it there on :8090"
 	@echo "make homelab-status     agent state, port owner, last log lines"
 	@echo "make homelab-logs       tail the homelab server log"
@@ -26,6 +35,17 @@ dist:
 		echo "build $$out"; \
 		GOOS=$$os GOARCH=$$arch $(BUILD) -o $$out . || exit 1; \
 	done
+
+# The ZIP holds what is committed (git archive HEAD) plus the release binaries,
+# so a stray local edit can never end up in the submission.
+zip: dist
+	@[ -n "$(TEAM)" ] || echo "note: no TEAM prefix; use make zip TEAM=<assigned prefix>"
+	@[ -z "$$(git status --porcelain)" ] || echo "warning: uncommitted changes are NOT in the ZIP (it packages HEAD)"
+	git archive --format=zip -o $(ZIP) --prefix=bankshot/dist/ $(addprefix --add-file=,$(BINS)) --prefix=bankshot/ HEAD
+	@echo "wrote $(ZIP)"
+
+summary:
+	@go run ./cmd/summarize $(LOGS)
 
 homelab:
 	@mkdir -p dist

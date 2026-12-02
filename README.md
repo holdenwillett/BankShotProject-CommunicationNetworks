@@ -61,10 +61,27 @@ works for casual play, but don't use it for measurements: it adds a tunnel to ev
   laptops' connections. In Wireshark, filter with `tcp.port == 8090 && ip.addr == <P2-laptop-IP>`.
   `en1` is the Mac's Wi-Fi; if it gets Ethernet, use that interface instead.
 
-## Release binaries
+## Release binaries and the submission ZIP
 
 `make dist` builds `dist/bankshot-{linux-amd64,darwin-arm64,darwin-amd64,windows-amd64.exe}`. Each one
 is the whole server with the client built in. Run it, then open the printed URL.
+
+`make zip TEAM=<assigned prefix>` writes `dist/<prefix>bankshot-code.zip`: the **committed** source
+(`git archive HEAD`, so uncommitted edits are left out and the command warns about them) plus the
+four binaries under `bankshot/dist/`. Unzip it on the other laptop and run `go run .` or a binary to
+rehearse the hand-in.
+
+## Results tables
+
+```sh
+make homelab-fetch      # copy the homelab's CSVs to logs/homelab/
+make summary            # or: go run ./cmd/summarize [-run RUN_ID] FILE.csv|DIR ...
+```
+
+This prints Markdown tables to paste into the report: per P2 delay, complete/attempted bounces,
+median ACK gap with its range, and each median minus the 0 ms median (plan §7). With `-debug`
+delivery logs, it also prints how long the queue really held messages for each requested hold. A
+bounce row that appears in two files counts once. `-run` limits the tables to one experiment run.
 
 ## Options
 
@@ -113,4 +130,7 @@ go build -o bankshot .     # single binary with the client built in
 | `server/web` | static files + WebSocket on one port; stamps confirmation arrival times |
 | `server/proto` | JSON message types (pinned to `public/client.js` by tests) |
 | `server/measure` | pending timing rows and the CSV writer |
+| `server/delivery` | per-browser hold queue (the P2 delay) and the `-debug` delivery log |
+| `server/analysis`, `cmd/summarize` | results tables from the CSVs |
+| `deploy/`, `Makefile` | homelab launchd agent, release builds, ZIP |
 | `public/` | browser client (Holden) |
