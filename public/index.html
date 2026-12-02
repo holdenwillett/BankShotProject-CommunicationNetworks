@@ -4,99 +4,63 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bankshot</title>
-  <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; background: #0d1014; color: #e6edf3;
-      font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-    .layout { display: flex; gap: 16px; padding: 12px; min-height: 100%; align-items: flex-start; }
-    .stage { flex: 1 1 auto; min-width: 0; position: relative; }
-    #arena { display: block; width: 100%; aspect-ratio: 960 / 616; background: #0d1014; }
-    aside { flex: 0 0 250px; display: flex; flex-direction: column; gap: 14px; }
-    .card { background: #161b22; border: 1px solid #2b333d; border-radius: 8px; padding: 12px; }
-    .card h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #8b98a5;
-      text-transform: uppercase; letter-spacing: .04em; }
-    dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
-    dt { color: #8b98a5; }
-    dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-all; }
-    #side-you { font-size: 17px; }
-    kbd { background: #222a34; border: 1px solid #3a4450; border-bottom-width: 2px; border-radius: 4px;
-      padding: 0 5px; font: 600 13px ui-monospace, monospace; }
-    label { display: block; margin-bottom: 8px; }
-    select, button { font: inherit; color: inherit; background: #222a34; border: 1px solid #3a4450;
-      border-radius: 6px; padding: 6px 10px; }
-    button { cursor: pointer; font-weight: 600; }
-    button.primary { background: #3b82f6; border-color: #3b82f6; color: #fff; }
-    button:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
-    #restart-btn { width: 100%; margin-top: 4px; }
-    #notice { color: #ffb4a8; min-height: 1em; }
-    #join { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-      background: rgba(13, 16, 20, .88); }
-    #join[hidden] { display: none; }
-    #join .card { text-align: center; padding: 28px 32px; max-width: 420px; }
-    #join h1 { margin: 0 0 6px; font-size: 32px; }
-    #join p { color: #8b98a5; margin: 0 0 18px; }
-    #join-msg { color: #ffb4a8; margin-top: 14px; min-height: 1em; }
-    #join-btn { font-size: 18px; padding: 10px 28px; }
-    #debug { margin: 0; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; color: #b6c2cf; }
-    @media (max-width: 900px) { .layout { flex-direction: column; } aside { flex-basis: auto; width: 100%; } }
-  </style>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div class="layout">
-    <main class="stage">
-      <canvas id="arena" width="960" height="616" aria-label="Bankshot arena"></canvas>
-      <section id="join" hidden>
-        <div class="card">
-          <h1>Bankshot</h1>
-          <p>The first browser to join is blue P1 and hosts. The second is orange P2.</p>
-          <button id="join-btn" class="primary" type="button">Join game</button>
-          <div id="join-msg" role="status"></div>
+  <div id="stage">
+    <div id="board">
+      <canvas id="arena" tabindex="0" aria-label="Bankshot arena"></canvas>
+
+      <section id="screen-title" class="screen" aria-labelledby="title-heading">
+        <div class="card paper">
+          <h1 id="title-heading">BANKSHOT</h1>
+          <button id="play-btn" class="btn btn-play" type="button">Play</button>
+          <p class="sub">Two players · Same Wi-Fi</p>
+          <p id="title-msg" class="msg" role="status"></p>
+          <div id="title-controls" class="controls" aria-label="Controls"></div>
         </div>
       </section>
-    </main>
 
-    <aside>
-      <section class="card">
-        <h2>Player</h2>
-        <dl>
-          <dt>You</dt><dd id="side-you">—</dd>
-          <dt>Status</dt><dd id="side-status">—</dd>
-          <dt>Round</dt><dd id="side-round">—</dd>
-          <dt>P2 delay</dt><dd id="side-delay">—</dd>
-          <dt>Next</dt><dd id="side-next">—</dd>
-          <dt>Run</dt><dd id="side-run">—</dd>
-        </dl>
-        <div id="notice" role="status"></div>
+      <section id="screen-waiting" class="screen" aria-labelledby="wait-heading" hidden>
+        <div class="card paper">
+          <h2 id="wait-heading">Waiting for Player 2</h2>
+          <p id="wait-you"></p>
+          <p>On the other laptop, open <strong id="join-url"></strong> and press Play.</p>
+          <p id="join-hint" class="hint" hidden></p>
+          <div id="wait-delay-slot"></div>
+          <p id="wait-msg" class="msg" role="status"></p>
+          <button id="back-btn" class="btn" type="button">Back to title</button>
+        </div>
       </section>
 
-      <section class="card" id="host-panel" hidden>
-        <h2>Host</h2>
-        <label>Next round's P2 delay
-          <select id="delay-select">
-            <option value="0">0 ms</option>
-            <option value="100">100 ms</option>
-            <option value="200">200 ms</option>
-          </select>
-        </label>
-        <button id="restart-btn" type="button" hidden>Restart</button>
+      <section id="screen-result" class="screen" aria-labelledby="result-title" hidden>
+        <div class="card paper scorecard">
+          <h2 id="result-title"></h2>
+          <p id="result-cause"></p>
+          <p id="result-you" class="sub"></p>
+          <div id="result-host" class="result-actions">
+            <div id="result-delay-slot"></div>
+            <button id="restart-btn" class="btn btn-play" type="button">Restart</button>
+          </div>
+          <p id="result-guest" class="sub" hidden>Waiting for host.</p>
+          <p id="result-msg" class="msg" role="status"></p>
+        </div>
       </section>
 
-      <section class="card" id="guest-wait" hidden>Waiting for the host to restart.</section>
-
-      <section class="card">
-        <h2>Controls</h2>
-        <div><kbd>W</kbd> / <kbd>S</kbd> drive / reverse</div>
-        <div><kbd>A</kbd> / <kbd>D</kbd> turn</div>
-        <div><kbd>Space</kbd> fire</div>
-      </section>
-
-      <section class="card" id="debug-card">
-        <pre id="debug" hidden></pre>
-      </section>
-    </aside>
+      <!-- Moved by client.js into the waiting screen or the host's scorecard. -->
+      <label id="delay-field" class="delay-field">Next round's P2 delay
+        <select id="delay-select">
+          <option value="0">0 ms</option>
+          <option value="100">100 ms</option>
+          <option value="200">200 ms</option>
+        </select>
+      </label>
+    </div>
   </div>
 
+  <pre id="debug" hidden></pre>
+
+  <script src="input.js"></script>
   <script src="render.js"></script>
   <script src="fixture.js"></script>
   <script src="client.js"></script>

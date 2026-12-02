@@ -38,6 +38,28 @@ Tank: `{ id, x, y, heading, alive }`. Shell: `{ id, x, y, vx, vy, owner }`.
 never overtake an earlier held `end`. `welcome` and `full` are sent at once. Nothing from the browser
 is held.
 
+**Random map each round (decided by Holden, Dec 2; the server does not send it yet).**
+- **Pool:** exactly five prepared maps, defined once in `public/maps.json`: `open-table` (wood, no
+  props), `center-block` (tile), `twin-bars` (wood), `four-pillars` (tile), `offset-walls` (wood).
+  Because the Go binary embeds `public/`, the server can read the same file, so there is one source of
+  truth for geometry.
+- **Selection (server):** every round, including each host Restart, the server picks one map
+  uniformly at random from the pool. Suggested: never the same map twice in a row, since the UI plan
+  asks to avoid immediate repeats. The server places the tanks at that map's `spawns`.
+- **On the wire:** `start` carries `map`:
+  `{ id, name, surface, obstacles: [{ x, y, length, width, rotation }] }`. `surface` is `"wood"` or
+  `"tile"` (`"rug"` is drawable too). Each obstacle is a solid box centered at `x,y`, `length` along its
+  `rotation` (radians, same convention as heading) and `width` across it. All five maps use
+  `rotation: 0`, so the server only needs axis-aligned boxes.
+- **Physics (server):** shells bounce off box edges with the same `bounce` message (contact point =
+  shell center at contact, one bounce ID per contact), and tanks can't drive into boxes. The client
+  draws each box edge exactly on these bounds, so the server's collision shape must match them.
+- **Client fallback:** until the server sends `map`, the client picks only the surface from `roundId`
+  (both screens agree because they share the round) and draws no obstacles.
+- **Open for Henry: a host lock for the evidence runs.** The plan's experiment needs the same map at
+  0, 100 and 200 ms, but a random map each round breaks that. Suggested: the host can lock the current
+  map (e.g. `setMap { mapId }` / `"random"`, echoed in `lobby` like `setDelay`).
+
 **Seats and runs.** The first browser is P1 (host), the second P2. When either leaves, the round is
 cancelled and the survivor becomes P1/host. It gets a `lobby` with a **new `runId`** before any
 replacement joins. `roundId`, `seq` and `bounceId` restart for the new run, and the client's reset on a

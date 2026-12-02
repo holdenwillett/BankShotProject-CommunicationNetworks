@@ -24,8 +24,8 @@ The server prints the address to open, for example:
 [bankshot] join at http://192.168.1.23:8080
 ```
 
-1. Open that address on the first laptop and press **Join game**: you are blue P1, the host.
-2. Open the same address on the second laptop: orange P2. The round starts.
+1. Open that address on the first laptop and press **Play**: you are blue P1, the host.
+2. Open the same address on the second laptop and press **Play**: orange P2. The round starts.
 3. Press Ctrl-C to stop. Pending timing rows are written before the server exits.
 
 If the second laptop can't load the page, check the firewall (allow incoming connections for

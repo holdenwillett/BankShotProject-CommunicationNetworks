@@ -1,17 +1,16 @@
 // client.js: browser side of Bankshot (Holden).
 //
-// Responsibilities: join screen, WebSocket, keyboard input, the render loop,
-// the bounce cue, and sending bounceDrawn once the cue has been drawn.
-// The server is authoritative: this file never moves tanks or shells itself;
+// Responsibilities: the title, waiting and result screens, the WebSocket, the
+// render loop, the bounce cue, and sending bounceDrawn once the cue has been
+// drawn. The server is authoritative: this file never moves tanks or shells;
 // it only draws the latest positions the server sent.
 //
-// Message contract: docs/PROTOCOL.md (PROPOSAL, needs Henry's review).
+// Message contract: docs/PROTOCOL.md. Keyboard bindings: input.js.
 //
 // URL options:
-//   ?fixture            run against the offline fixture (public/fixture.js), no server
-//   ?fixture=burst      fixture scenario: 2 bounces in one tick, then a bounce + end together
-//   &as=p2&delay=200    fixture: be P2 and receive server messages held by 200 ms
-//   ?debug              show the timing/diagnostics panel (always on in fixture mode)
+//   ?debug               timing/diagnostics panel (always on in fixture mode)
+//   ?surface=wood|tile|rug   pin the play surface on this screen (overrides the round's choice)
+//   ?fixture[=scenario]  run against the offline fixture (public/fixture.js), no server
 (function () {
   'use strict';
 
@@ -19,26 +18,39 @@
   const params = new URLSearchParams(location.search);
   const FIXTURE = params.has('fixture') ? (params.get('fixture') || 'bounce') : null;
   const DEBUG = params.has('debug') || FIXTURE !== null;
+  const SURFACE_OVERRIDE = R.SURFACES.includes(params.get('surface')) ? params.get('surface') : null;
 
   const WS_PATH = '/';
   const ALLOWED_DELAYS = [0, 100, 200];
   const MARKER_FLASH_MS = 700; // marker fades over this long after it is first drawn
   const DEFAULT_ARENA = { width: 960, height: 540, tankRadius: 18, shellRadius: 5 };
+  // Surfaces used when the server does not name one. Holden chose wooden table
+  // and tiled floor (Dec 2). The rug is still drawable via ?surface=rug.
+  const SURFACE_POOL = ['wood', 'tile'];
+  // Where the toy tanks rest on the title and waiting screens (the spawns).
+  const SPAWNS = [
+    { id: 'P1', x: 160, y: 270, heading: 0, alive: true },
+    { id: 'P2', x: 800, y: 270, heading: Math.PI, alive: true },
+  ];
 
   // ---------------------------------------------------------------- state
   const st = {
     socket: null,
     conn: 'idle', // idle | connecting | open | closed
+    leaving: false, // true while "Back to title" closes the socket on purpose
     playerId: null,
     isHost: false,
     runId: null,
     room: 'waiting', // waiting | playing | finished (server's room status)
     nextDelay: 0, // server-echoed delay for the next round
-    notice: '',
+    notice: '', // latest server message (refused delay, opponent left, ...)
+    titleMsg: '',
+    screen: null, // title | waiting | playing | result
 
     roundId: null,
     activeDelay: null, // delay latched for the current round (from start/state)
     arena: Object.assign({}, DEFAULT_ARENA),
+    map: null, // { surface, obstacles } from start, when the server sends one
     tanks: [],
     shells: [],
     lastSeq: -1,
@@ -51,14 +63,14 @@
     seenBounces: new Set(), // every key ever received in this run (dedup)
     latestBounceId: null,
 
-    held: { KeyW: false, KeyS: false, KeyA: false, KeyD: false },
+    axes: { drive: 0, turn: 0 },
     sentInput: { drive: 0, turn: 0 },
 
     stats: {
       outOfOrder: 0,
       staleDropped: 0,
       dupBounces: 0,
-      confirms: [], // last few { bounceId, roundId, recvToSendMs, batch }
+      confirms: [], // last few { bounceId, roundId, recvToSendMs, batch, sent }
       frameMs: 0,
       longFrames: 0,
       framesSeen: 0,
@@ -67,12 +79,28 @@
 
   const $ = (id) => document.getElementById(id);
   const canvas = $('arena');
+  const board = $('board');
+  const stage = $('stage');
   const renderer = R.createRenderer(canvas);
+
+  const input = window.BankshotInput.createInput({
+    onAxes(drive, turn) {
+      st.axes = { drive, turn };
+      syncInput();
+    },
+    onFire() {
+      if (st.room === 'playing' && st.roundId !== null && !st.result) {
+        send({ type: 'fire', roundId: st.roundId });
+      }
+    },
+  });
 
   // ---------------------------------------------------------------- connection
   function connect() {
     if (st.conn === 'connecting' || st.conn === 'open') return;
     st.conn = 'connecting';
+    st.leaving = false;
+    st.titleMsg = '';
     st.notice = '';
     let sock;
     if (FIXTURE) {
@@ -80,6 +108,9 @@
         scenario: FIXTURE,
         role: (params.get('as') || 'p1').toUpperCase(),
         delayMs: Number(params.get('delay') || 0),
+        waitMs: params.get('wait'),
+        map: params.get('map'),
+        end: params.get('end'),
       });
     } else {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -88,7 +119,7 @@
     st.socket = sock;
     sock.onopen = () => {
       st.conn = 'open';
-      updateSidebar();
+      updateScreens();
     };
     sock.onmessage = (ev) => {
       let msg;
@@ -102,20 +133,29 @@
     };
     sock.onclose = () => {
       if (st.socket !== sock) return;
-      st.conn = 'closed';
       st.socket = null;
-      clearHeld();
+      st.conn = 'closed';
+      input.clear();
       // A dropped connection ends this pairing for us: no stale cue, input or winner survives.
       resetRun(null);
-      if (!st.notice) st.notice = 'Disconnected from the server.';
-      showJoin(st.notice);
-      updateSidebar();
+      st.playerId = null;
+      st.isHost = false;
+      st.room = 'waiting';
+      if (!st.leaving && !st.titleMsg) st.titleMsg = 'Lost the connection to the game server.';
+      st.leaving = false;
+      updateScreens();
     };
     sock.onerror = () => {
-      st.notice = 'Could not reach the game server at ' + location.host + '.';
+      if (!st.titleMsg) st.titleMsg = 'Could not reach the game server at ' + location.host + '.';
     };
-    hideJoin();
-    updateSidebar();
+    updateScreens();
+  }
+
+  function leaveToTitle() {
+    st.leaving = true;
+    st.titleMsg = '';
+    if (st.socket) st.socket.close();
+    else updateScreens();
   }
 
   function send(obj) {
@@ -130,6 +170,7 @@
     st.runId = runId;
     st.roundId = null;
     st.activeDelay = null;
+    st.map = null;
     st.tanks = [];
     st.shells = [];
     st.lastSeq = -1;
@@ -183,6 +224,7 @@
             st.shells = [];
             st.cues.clear();
             st.latestBounceId = null;
+            input.clear();
           }
           st.room = msg.room;
         }
@@ -192,10 +234,14 @@
         break;
 
       case 'full':
+        // The server closes the connection right after this.
+        st.titleMsg = 'Both seats are occupied. Try again when one of the players leaves.';
+        console.warn('[bankshot] room full:', msg.message);
+        break;
+
       case 'error':
-        st.notice = msg.message || (msg.type === 'full' ? 'The room is full.' : 'Server error.');
-        console.warn('[bankshot]', msg.type, st.notice);
-        if (msg.type === 'full') showJoin(st.notice);
+        st.notice = msg.message || 'Server error.';
+        console.warn('[bankshot] error:', st.notice);
         break;
 
       case 'start': {
@@ -207,12 +253,17 @@
         checkSeq(msg);
         st.roundId = msg.roundId;
         st.activeDelay = msg.delayMs;
-        if (msg.arena) st.arena = Object.assign({}, DEFAULT_ARENA, msg.arena);
+        if (msg.arena) {
+          st.arena = Object.assign({}, DEFAULT_ARENA, msg.arena);
+          layoutDirty = true;
+        }
+        st.map = msg.map || null;
         st.tanks = msg.tanks || [];
         st.shells = msg.shells || [];
         st.result = null;
         st.room = 'playing';
         st.restartSent = false;
+        st.notice = '';
         // Cues from the previous round that were already drawn are dropped; any
         // that arrived but have not been drawn yet stay so they still get drawn
         // and confirmed in the next frame.
@@ -235,7 +286,7 @@
         st.tanks = msg.tanks || st.tanks;
         st.shells = msg.shells || [];
         if (typeof msg.delayMs === 'number') st.activeDelay = msg.delayMs;
-        break;
+        return; // snapshots don't change the screens; skip the DOM update
 
       case 'bounce': {
         if (!sameRun(msg)) return;
@@ -256,7 +307,7 @@
           drawnAt: null,
         });
         st.latestBounceId = msg.bounceId;
-        break;
+        return; // drawn by the next frame; no DOM work here
       }
 
       case 'end':
@@ -270,14 +321,14 @@
         if (msg.tanks) st.tanks = msg.tanks;
         if (msg.shells) st.shells = msg.shells;
         st.room = 'finished';
-        clearHeld();
+        input.clear();
         break;
 
       default:
         console.debug('[bankshot] unhandled message', msg);
         return;
     }
-    updateSidebar();
+    updateScreens();
   }
 
   // ---------------------------------------------------------------- render loop
@@ -286,17 +337,19 @@
   //   2. draw the whole scene, including those cues
   //   3. after the canvas calls return, send one bounceDrawn per newly drawn cue
   // Draw calls returning is NOT the same as pixels on the display; see
-  // docs/PROCESS_LOG.md, assumption A1.
+  // docs/PROCESS_LOG.md, assumption A1. Keep other work out of this function.
   function frame() {
     const now = performance.now();
-    const st_ = st.stats;
-    if (st_.lastFrameAt !== undefined) {
-      const dt = now - st_.lastFrameAt;
-      st_.frameMs = st_.frameMs ? st_.frameMs * 0.9 + dt * 0.1 : dt;
-      if (dt > 25) st_.longFrames++;
+    const s = st.stats;
+    if (s.lastFrameAt !== undefined) {
+      const dt = now - s.lastFrameAt;
+      s.frameMs = s.frameMs ? s.frameMs * 0.9 + dt * 0.1 : dt;
+      if (dt > 25) s.longFrames++;
     }
-    st_.lastFrameAt = now;
-    st_.framesSeen++;
+    s.lastFrameAt = now;
+    s.framesSeen++;
+
+    if (layoutDirty) applyLayout();
 
     const newlyDrawn = [];
     const cueViews = [];
@@ -322,7 +375,7 @@
       for (const c of newlyDrawn) {
         c.drawnAt = drawnAt;
         const ok = send({ type: 'bounceDrawn', runId: c.runId, roundId: c.roundId, bounceId: c.bounceId });
-        st_.confirms.unshift({
+        s.confirms.unshift({
           bounceId: c.bounceId,
           roundId: c.roundId,
           recvToSendMs: drawnAt - c.recvAt,
@@ -330,175 +383,200 @@
           sent: ok,
         });
       }
-      st_.confirms.length = Math.min(st_.confirms.length, 12);
+      s.confirms.length = Math.min(s.confirms.length, 12);
     }
 
     requestAnimationFrame(frame);
   }
 
+  function currentSurface() {
+    if (SURFACE_OVERRIDE) return SURFACE_OVERRIDE;
+    if (st.map && R.SURFACES.includes(st.map.surface)) return st.map.surface;
+    if (st.roundId === null) return SURFACE_POOL[0];
+    // No map from the server: both screens share roundId, so they agree.
+    return SURFACE_POOL[(st.roundId - 1) % SURFACE_POOL.length];
+  }
+
+  function idleTanks() {
+    if (st.screen === 'waiting' && st.playerId) return SPAWNS.filter((t) => t.id === st.playerId);
+    return SPAWNS;
+  }
+
   function buildScene(cueViews) {
-    const delay = st.activeDelay;
-    const roundText = st.roundId === null ? 'Round —' : 'Round ' + st.roundId;
-    const delayText = typeof delay === 'number'
-      ? 'P2 delay ' + delay + ' ms'
-      : 'P2 delay — (next ' + st.nextDelay + ' ms)';
+    const inRound = st.screen === 'playing' || st.screen === 'result';
+    const you = st.playerId;
     return {
       arena: st.arena,
-      you: st.playerId,
-      tanks: st.tanks,
-      shells: st.shells,
+      surface: currentSurface(),
+      obstacles: inRound && st.map && Array.isArray(st.map.obstacles) ? st.map.obstacles : [],
+      you,
+      tanks: inRound ? st.tanks : idleTanks(),
+      shells: inRound ? st.shells : [],
       cues: cueViews,
       latestBounceId: st.latestBounceId,
-      hud: { status: statusText(), roundText, delayText },
-      overlay: overlay(),
+      labels: { P1: 'P1', P2: 'P2' },
+      hud: {
+        name: you ? R.NAMES[you] : 'Not joined',
+        nameColor: you ? R.PAINT[you].body : null,
+        status: statusText(),
+        right1: st.roundId === null ? 'Round —' : 'Round ' + st.roundId,
+        right2: typeof st.activeDelay === 'number'
+          ? 'P2 delay ' + st.activeDelay + ' ms'
+          : 'P2 delay — (next ' + st.nextDelay + ' ms)',
+      },
       fixture: !!FIXTURE,
     };
   }
 
   function statusText() {
-    if (st.conn !== 'open') return st.conn === 'connecting' ? 'Connecting…' : 'Not connected';
-    if (st.room === 'playing') return 'Playing' + (st.isHost ? ' · host' : '');
-    if (st.room === 'finished') return 'Round over' + (st.isHost ? ' · host' : '');
-    return 'Waiting for opponent' + (st.isHost ? ' · host' : '');
-  }
-
-  function overlay() {
-    if (st.conn !== 'open') return null;
-    if (st.result) {
-      const w = st.result.winner;
-      const title = w ? R.NAMES[w] + ' wins' : 'Draw';
-      let sub = '';
-      if (!w) sub = 'Both tanks hit in the same tick.';
-      else if (st.playerId) sub = w === st.playerId ? 'You win.' : 'You were knocked out.';
-      if (w && st.result.eliminated && st.result.eliminated === st.result.shooter) sub += ' (own shot)';
-      sub += st.isHost ? '  Host: press Restart.' : '  Waiting for host to restart.';
-      return { title, subtitle: sub.trim(), color: w ? R.playerColor(w) : null };
+    const role = st.isHost ? 'host' : 'guest';
+    switch (st.screen) {
+      case 'playing': return 'Playing · ' + role;
+      case 'result': return 'Round over · ' + role;
+      case 'waiting': return 'Waiting for Player 2 · ' + role;
+      default: return st.conn === 'connecting' ? 'Joining…' : 'Press Play to join';
     }
-    if (st.room === 'waiting') {
-      return { title: 'Waiting for opponent', subtitle: 'Second laptop opens http://' + location.host };
-    }
-    return null;
   }
 
-  // ---------------------------------------------------------------- input
-  function isTypingTarget(el) {
-    return el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA');
-  }
-
+  // ---------------------------------------------------------------- input → server
   function syncInput() {
-    const h = st.held;
-    const drive = (h.KeyW ? 1 : 0) - (h.KeyS ? 1 : 0);
-    const turn = (h.KeyD ? 1 : 0) - (h.KeyA ? 1 : 0);
+    const { drive, turn } = st.axes;
     if (drive === st.sentInput.drive && turn === st.sentInput.turn) return;
-    if (st.room !== 'playing' || st.roundId === null) return;
+    if (st.room !== 'playing' || st.roundId === null || st.result) return;
     if (send({ type: 'input', roundId: st.roundId, drive, turn })) {
       st.sentInput = { drive, turn };
     }
   }
 
-  function clearHeld() {
-    for (const k in st.held) st.held[k] = false;
-    syncInput();
+  // ---------------------------------------------------------------- layout
+  let layoutDirty = true;
+  window.addEventListener('resize', () => { layoutDirty = true; });
+
+  // Fit the board (HUD labels + rimmed field) inside the window.
+  function applyLayout() {
+    layoutDirty = false;
+    const cs = getComputedStyle(stage);
+    const availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const g = renderer.layout(availW, availH, st.arena);
+    board.style.width = g.cssW + 'px';
+    board.style.height = g.cssH + 'px';
+    board.style.setProperty('--field-top', (g.fieldTop * 100).toFixed(3) + '%');
+    board.style.setProperty('--field-bottom', (g.fieldBottom * 100).toFixed(3) + '%');
   }
 
-  window.addEventListener('keydown', (e) => {
-    if (isTypingTarget(e.target)) return;
-    if (e.code in st.held) {
-      e.preventDefault();
-      if (!st.held[e.code]) {
-        st.held[e.code] = true;
-        syncInput();
-      }
-    } else if (e.code === 'Space') {
-      // Always swallow Space so it never scrolls or "clicks" a focused button.
-      e.preventDefault();
-      if (!e.repeat && st.room === 'playing' && st.roundId !== null) {
-        send({ type: 'fire', roundId: st.roundId });
-      }
+  // ---------------------------------------------------------------- screens
+  function computeScreen() {
+    if (st.conn !== 'open') return 'title';
+    if (st.room === 'playing') return 'playing';
+    if (st.room === 'finished' && st.result) return 'result';
+    return 'waiting';
+  }
+
+  function resultText() {
+    const r = st.result;
+    if (!r.winner) {
+      return { title: 'Draw', color: null, cause: 'Both tanks were hit at the same moment.', you: '' };
     }
-  });
+    let cause = '';
+    if (r.eliminated && r.eliminated === r.shooter) cause = r.eliminated + ' was hit by their own ricochet.';
+    else if (r.eliminated && r.shooter) cause = r.eliminated + ' was hit by ' + r.shooter + "'s shell.";
+    const you = st.playerId ? (r.winner === st.playerId ? 'You win.' : 'You were knocked out.') : '';
+    return { title: R.NAMES[r.winner] + ' wins', color: R.PAINT[r.winner].body, cause, you };
+  }
 
-  window.addEventListener('keyup', (e) => {
-    if (e.code in st.held) {
-      e.preventDefault();
-      st.held[e.code] = false;
-      syncInput();
-    } else if (e.code === 'Space') {
-      e.preventDefault();
+  function updateScreens() {
+    const prev = st.screen;
+    st.screen = computeScreen();
+    const screen = st.screen;
+
+    $('screen-title').hidden = screen !== 'title';
+    $('screen-waiting').hidden = screen !== 'waiting';
+    $('screen-result').hidden = screen !== 'result';
+
+    // Title
+    const play = $('play-btn');
+    play.disabled = st.conn === 'connecting';
+    play.textContent = st.conn === 'connecting' ? 'Joining…' : 'Play';
+    $('title-msg').textContent = st.titleMsg;
+
+    // Waiting
+    if (screen === 'waiting') {
+      const you = st.playerId;
+      $('wait-you').textContent = you ? 'You are ' + R.NAMES[you] + (st.isHost ? ', the host.' : '.') : '';
+      $('join-url').textContent = location.host;
+      const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+      const hint = $('join-hint');
+      hint.hidden = !local;
+      hint.textContent = local
+        ? 'This page is open as ' + location.hostname
+          + '. The other laptop needs the LAN address the server printed when it started.'
+        : '';
+      $('wait-msg').textContent = st.notice;
     }
-  });
 
-  window.addEventListener('blur', clearHeld);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) clearHeld();
-  });
+    // Result
+    if (screen === 'result') {
+      const t = resultText();
+      const h = $('result-title');
+      h.textContent = t.title;
+      h.style.color = t.color || '';
+      $('result-cause').textContent = t.cause;
+      $('result-you').textContent = t.you;
+      $('result-host').hidden = !st.isHost;
+      $('result-guest').hidden = st.isHost;
+      const rb = $('restart-btn');
+      rb.disabled = st.restartSent;
+      rb.textContent = st.restartSent ? 'Restarting…' : 'Restart at ' + st.nextDelay + ' ms';
+      $('result-msg').textContent = st.notice;
+    }
 
-  // ---------------------------------------------------------------- DOM: join, sidebar, host controls
-  function showJoin(message) {
-    $('join').hidden = false;
-    $('join-msg').textContent = message || '';
-    $('join-btn').textContent = st.conn === 'closed' ? 'Rejoin' : 'Join game';
-  }
-  function hideJoin() {
-    $('join').hidden = true;
-  }
-
-  $('join-btn').addEventListener('click', () => {
-    connect();
-    $('join-btn').blur();
-  });
-
-  // Host delay selector. Henry owns the selector behavior on the server; this is
-  // only the control. The selector and Restart use st.nextDelay, which is
-  // the value the server echoed back, never an unconfirmed local choice.
-  $('delay-select').addEventListener('change', (e) => {
-    const v = Number(e.target.value);
-    if (ALLOWED_DELAYS.includes(v)) send({ type: 'setDelay', delayMs: v });
-    e.target.blur();
-    // No updateSidebar() here: the select keeps the user's choice until the
-    // server's lobby echo arrives and handleMessage refreshes it.
-  });
-
-  $('restart-btn').addEventListener('click', (e) => {
-    e.target.blur();
-    if (!st.isHost || st.room !== 'finished' || st.restartSent) return;
-    if (send({ type: 'restart', roundId: st.roundId, delayMs: st.nextDelay })) st.restartSent = true;
-    updateSidebar();
-  });
-
-  function updateSidebar() {
-    const you = st.playerId;
-    const youEl = $('side-you');
-    youEl.textContent = you ? R.NAMES[you] + (st.isHost ? ' (host)' : '') : '—';
-    youEl.style.color = you ? R.playerColor(you) : '';
-    $('side-status').textContent = statusText();
-    $('side-run').textContent = st.runId || '—';
-    $('side-round').textContent = st.roundId === null ? '—' : String(st.roundId);
-    $('side-delay').textContent = st.activeDelay === null ? '—' : st.activeDelay + ' ms';
-    $('side-next').textContent = st.nextDelay + ' ms';
-
-    const hostPanel = $('host-panel');
-    hostPanel.hidden = !(st.conn === 'open' && st.isHost);
+    // The single delay selector lives wherever the host needs it.
+    const field = $('delay-field');
+    const slot = screen === 'result' ? $('result-delay-slot') : $('wait-delay-slot');
+    if (field.parentElement !== slot) slot.append(field);
+    field.hidden = !(st.isHost && (screen === 'waiting' || screen === 'result'));
     const sel = $('delay-select');
     if (document.activeElement !== sel) sel.value = String(st.nextDelay);
     sel.disabled = st.room === 'playing';
-    const rb = $('restart-btn');
-    rb.hidden = st.room !== 'finished';
-    rb.disabled = st.restartSent;
-    rb.textContent = st.restartSent ? 'Restarting…' : 'Restart at ' + st.nextDelay + ' ms';
 
-    $('guest-wait').hidden = !(st.conn === 'open' && !st.isHost && st.room === 'finished');
-    $('notice').textContent = st.notice;
+    if (screen !== prev) moveFocus(screen);
   }
 
+  // Focus follows the screen: an actionable button on menus, the arena in play.
+  function moveFocus(screen) {
+    const focus = (el) => el && el.focus({ preventScroll: true });
+    if (screen === 'title') focus($('play-btn'));
+    else if (screen === 'waiting') focus($('back-btn'));
+    else if (screen === 'result' && st.isHost) focus($('restart-btn'));
+    else focus(canvas); // playing, or the guest's result
+  }
+
+  $('play-btn').addEventListener('click', connect);
+  $('back-btn').addEventListener('click', leaveToTitle);
+
+  // The selector shows the server-echoed value; Restart always uses st.nextDelay.
+  $('delay-select').addEventListener('change', (e) => {
+    const v = Number(e.target.value);
+    if (ALLOWED_DELAYS.includes(v)) send({ type: 'setDelay', delayMs: v });
+    // No updateScreens() here: the select keeps the choice until the lobby echo.
+  });
+
+  $('restart-btn').addEventListener('click', () => {
+    if (!st.isHost || st.room !== 'finished' || st.restartSent) return;
+    if (send({ type: 'restart', roundId: st.roundId, delayMs: st.nextDelay })) st.restartSent = true;
+    updateScreens();
+  });
+
+  // ---------------------------------------------------------------- debug panel
   // Throttled so DOM work does not compete with the render loop.
   function updateDebug() {
-    if (!DEBUG) return;
     const s = st.stats;
     const lines = [
       FIXTURE ? 'FIXTURE: ' + FIXTURE + ' (offline, not a real run)' : 'live server',
       'frame ' + s.frameMs.toFixed(1) + ' ms (~' + (s.frameMs ? (1000 / s.frameMs).toFixed(0) : '?') + ' Hz)'
         + '  long frames >25ms: ' + s.longFrames,
+      'screen ' + st.screen + '  map ' + (st.map ? st.map.id : 'none') + '  surface ' + currentSurface(),
       'last seq ' + st.lastSeq + '  tick ' + st.lastTick,
       'out-of-order ' + s.outOfOrder + '  stale dropped ' + s.staleDropped + '  dup bounces ' + s.dupBounces,
       'input sent drive ' + st.sentInput.drive + ' turn ' + st.sentInput.turn,
@@ -513,15 +591,10 @@
   }
 
   // ---------------------------------------------------------------- boot
+  window.BankshotInput.renderControls($('title-controls'));
   $('debug').hidden = !DEBUG;
-  $('debug-card').hidden = !DEBUG;
   if (DEBUG) setInterval(updateDebug, 250);
-  if (FIXTURE) {
-    connect(); // no seat to protect offline; skip the join click
-  } else {
-    showJoin('');
-  }
-  updateSidebar();
+  updateScreens();
   requestAnimationFrame(frame);
 
   // For poking at state from DevTools while testing.
