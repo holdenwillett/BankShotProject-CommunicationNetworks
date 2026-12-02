@@ -40,12 +40,15 @@ func setupWith(t *testing.T, tweak func(*handler)) (url string, rows chanSink, s
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	rows = make(chanSink, 16)
-	rm := room.New(room.Config{
+	rm, err := room.New(room.Config{
 		Game: game.DefaultConfig(), TickRate: 60, SnapshotEvery: 3,
 		// 3 units from the right wall: bounces on the first tick.
 		TestShell: &room.TestShell{X: 952, Y: 270, VX: 320},
 		NewRunID:  func() string { return "run-it" },
 	}, measure.NewLog(rows))
+	if err != nil {
+		t.Fatal(err)
+	}
 	hub := room.NewHub(rm, time.Second/60)
 	hubDone := make(chan struct{})
 	go func() { hub.Run(ctx); close(hubDone) }()

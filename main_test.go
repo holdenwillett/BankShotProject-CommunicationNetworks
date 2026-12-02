@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io/fs"
 	"net"
 	"net/http"
@@ -79,5 +80,24 @@ func TestNewHTTPServerHasHeaderTimeout(t *testing.T) {
 	}
 	if srv.Handler == nil {
 		t.Error("handler not set")
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("no entropy") }
+
+// Review finding 6: if the random source fails, the run ID still has the
+// documented shape and differs between runs started in the same second.
+func TestRunIDFallsBackWhenRandomFails(t *testing.T) {
+	re := regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{4}$`)
+	t0 := time.Date(2026, 12, 1, 21, 30, 5, 123_456_789, time.Local)
+	a := runIDFrom(failingReader{}, t0)
+	b := runIDFrom(failingReader{}, t0.Add(time.Millisecond))
+	if !re.MatchString(a) || !re.MatchString(b) {
+		t.Fatalf("run IDs %q, %q have the wrong shape", a, b)
+	}
+	if a[:15] != "20261201-213005" || a == b {
+		t.Errorf("run IDs %q, %q: want the start time and distinct suffixes", a, b)
 	}
 }

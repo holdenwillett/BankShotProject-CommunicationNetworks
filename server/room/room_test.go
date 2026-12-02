@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func newRoom(ts *TestShell) (*Room, *sink) { return newRoomClock(ts, &fakeClock{
 func newRoomClock(ts *TestShell, clk *fakeClock) (*Room, *sink) {
 	n := 0
 	s := &sink{}
-	r := New(Config{
+	r, err := New(Config{
 		Clock:         clk.read,
 		RowTimeout:    5 * time.Second,
 		Game:          game.DefaultConfig(),
@@ -69,6 +70,9 @@ func newRoomClock(ts *TestShell, clk *fakeClock) (*Room, *sink) {
 		NewRunID:      func() string { n++; return fmt.Sprintf("run-%d", n) },
 		Logf:          func(string, ...any) {},
 	}, measure.NewLog(s))
+	if err != nil {
+		panic(err) // test setup only
+	}
 	return r, s
 }
 
@@ -330,5 +334,48 @@ func TestLeaveOfP2KeepsHost(t *testing.T) {
 	w := p2.take(t)[0]
 	if w["playerId"] != "P1" || w["runId"] != "run-3" {
 		t.Errorf("welcome into empty room = %v", w)
+	}
+}
+
+// Review finding 5: a bad config must be an error at construction, not an
+// infinite dt or a division by zero on the first tick.
+func TestNewRejectsBadConfig(t *testing.T) {
+	good := func() Config {
+		return Config{Game: game.DefaultConfig(), TickRate: 60, SnapshotEvery: 3,
+			NewRunID: func() string { return "run" }}
+	}
+	tests := []struct {
+		name    string
+		edit    func(*Config)
+		nilLog  bool
+		wantErr string
+	}{
+		{"valid", func(*Config) {}, false, ""},
+		{"zero tick rate", func(c *Config) { c.TickRate = 0 }, false, "TickRate"},
+		{"negative tick rate", func(c *Config) { c.TickRate = -60 }, false, "TickRate"},
+		{"zero snapshot interval", func(c *Config) { c.SnapshotEvery = 0 }, false, "SnapshotEvery"},
+		{"no run ID generator", func(c *Config) { c.NewRunID = nil }, false, "NewRunID"},
+		{"negative row timeout", func(c *Config) { c.RowTimeout = -1 }, false, "RowTimeout"},
+		{"no log", func(*Config) {}, true, "log"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := good()
+			tt.edit(&cfg)
+			log := measure.NewLog(&sink{})
+			if tt.nilLog {
+				log = nil
+			}
+			r, err := New(cfg, log)
+			if tt.wantErr == "" {
+				if err != nil || r == nil {
+					t.Fatalf("New() = %v, %v", r, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("New() error = %v, want one mentioning %s", err, tt.wantErr)
+			}
+		})
 	}
 }

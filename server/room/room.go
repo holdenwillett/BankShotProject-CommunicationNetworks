@@ -7,6 +7,7 @@ package room
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -74,8 +75,21 @@ type Room struct {
 	world       *game.World
 }
 
-// New returns an empty room in the waiting state.
-func New(cfg Config, log *measure.Log) *Room {
+// New returns an empty room in the waiting state, or an error if cfg or log
+// cannot run a room.
+func New(cfg Config, log *measure.Log) (*Room, error) {
+	switch {
+	case cfg.TickRate <= 0:
+		return nil, fmt.Errorf("room: TickRate must be positive, got %d", cfg.TickRate)
+	case cfg.SnapshotEvery <= 0:
+		return nil, fmt.Errorf("room: SnapshotEvery must be positive, got %d", cfg.SnapshotEvery)
+	case cfg.NewRunID == nil:
+		return nil, errors.New("room: NewRunID is required")
+	case cfg.RowTimeout < 0:
+		return nil, fmt.Errorf("room: RowTimeout must not be negative, got %v", cfg.RowTimeout)
+	case log == nil:
+		return nil, errors.New("room: a timing log is required")
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
@@ -85,7 +99,7 @@ func New(cfg Config, log *measure.Log) *Room {
 	}
 	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate)}
 	r.newRun()
-	return r
+	return r, nil
 }
 
 // RunID is the current pairing's run ID.

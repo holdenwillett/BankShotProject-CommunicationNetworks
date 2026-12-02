@@ -375,3 +375,14 @@ func TestTanksCannotDriveThroughEachOther(t *testing.T) {
 		})
 	}
 }
+
+// Review finding 8: Step runs 60 times a second; a tick without hits or
+// bounces should not allocate.
+func TestStepWithoutEventsDoesNotAllocate(t *testing.T) {
+	w := emptyWorld()
+	w.AddShell("P1", 480, 100, 0, 0) // parked: never bounces, expires after 4 s
+	w.SetInput("P1", 1, 1)
+	if n := testing.AllocsPerRun(100, func() { w.Step(dt) }); n != 0 {
+		t.Errorf("Step allocated %.0f times per call, want 0", n)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"math"
@@ -105,7 +106,11 @@ func run(addr, logDir, publicDir string, testShell, debug bool) error {
 		a := -0.35
 		cfg.TestShell = &room.TestShell{X: 200, Y: 270, VX: math.Cos(a) * cfg.Game.ShellSpeed, VY: math.Sin(a) * cfg.Game.ShellSpeed}
 	}
-	rm := room.New(cfg, measure.NewLog(csvw))
+	rm, err := room.New(cfg, measure.NewLog(csvw))
+	if err != nil {
+		csvw.Close()
+		return err
+	}
 	hub := room.NewHub(rm, time.Second/tickRate)
 	hubDone := make(chan struct{})
 	go func() { hub.Run(ctx); close(hubDone) }()
@@ -135,7 +140,9 @@ func run(addr, logDir, publicDir string, testShell, debug bool) error {
 	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	srv.Shutdown(shutCtx)
+	if serr := srv.Shutdown(shutCtx); serr != nil {
+		log.Printf("http shutdown: %v", serr) // e.g. timed out; the hub still finalizes rows below
+	}
 	<-hubDone // pending rows finalized
 	if cerr := csvw.Close(); cerr != nil {
 		err = errors.Join(err, cerr)
@@ -165,10 +172,18 @@ func staticFS(dir string) (fs.FS, error) {
 
 // newRunID is sortable by start time and unique across quick restarts, e.g.
 // 20261201-213005-a1b2.
-func newRunID() string {
+func newRunID() string { return runIDFrom(rand.Reader, time.Now()) }
+
+// runIDFrom builds a run ID from now and two random bytes. If the random
+// source fails, the suffix comes from now's nanoseconds instead, so IDs keep
+// their shape and still differ between runs started in the same second.
+func runIDFrom(random io.Reader, now time.Time) string {
 	var b [2]byte
-	rand.Read(b[:])
-	return time.Now().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
+	if _, err := io.ReadFull(random, b[:]); err != nil {
+		n := now.Nanosecond()
+		b = [2]byte{byte(n >> 16), byte(n >> 8)}
+	}
+	return now.Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
 }
 
 // localIPs lists this machine's IPv4 addresses on interfaces that are up.

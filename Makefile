@@ -58,7 +58,8 @@ zip-check:
 summary:
 	@go run ./cmd/summarize $(LOGS)
 
-homelab:
+# Tests run first so a broken build never reaches the Mac mini.
+homelab: test
 	@mkdir -p dist
 	GOOS=darwin GOARCH=arm64 $(BUILD) -o dist/bankshot-darwin-arm64 .
 	deploy/homelab.sh install dist/bankshot-darwin-arm64

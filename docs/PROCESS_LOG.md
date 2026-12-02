@@ -137,6 +137,10 @@ _No team test results recorded yet._
 - What Claude checked: new tests for each fix. The heartbeat test was confirmed to fail with the
   heartbeat disabled. The zip check was tested in a throwaway clone (dirty refused, `FORCE=1` and a
   clean tree allowed).
+- Low findings also fixed: `room.New` rejects a bad config, the run ID survives a failed random
+  source, a timed-out HTTP shutdown is logged, `make homelab` runs the tests first, and each `Hub`
+  method has its own doc comment. The "per-tick allocation" finding was wrong: a test showed `Step`
+  already makes zero allocations, so the code was left alone and the test kept as a guard.
 - Open: the ping adds a few bytes every 5 s per connection. Check in the Wireshark capture that it
   sits apart from bounce traffic (A7).
 

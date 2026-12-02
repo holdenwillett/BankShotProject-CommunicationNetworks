@@ -51,14 +51,19 @@ func (h *Hub) drain() {
 	}
 }
 
-// Join, Leave and Handle forward to the Room on the hub goroutine. After Run
-// has returned they are dropped.
-func (h *Hub) Join(c Client)  { h.do(func() { h.room.Join(c) }) }
+// Join seats c (see Room.Join) on the hub goroutine. Dropped after Run returns.
+func (h *Hub) Join(c Client) { h.do(func() { h.room.Join(c) }) }
+
+// Leave removes c (see Room.Leave) on the hub goroutine. Dropped after Run returns.
 func (h *Hub) Leave(c Client) { h.do(func() { h.room.Leave(c) }) }
+
+// Handle passes one browser message that arrived at time at (see Room.Handle)
+// to the hub goroutine. Dropped after Run returns.
 func (h *Hub) Handle(c Client, data []byte, at time.Duration) {
 	h.do(func() { h.room.Handle(c, data, at) })
 }
 
+// do runs f on the hub goroutine, or drops it once Run has returned.
 func (h *Hub) do(f func()) {
 	select {
 	case h.events <- f:
