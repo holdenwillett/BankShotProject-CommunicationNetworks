@@ -7,6 +7,7 @@ package room
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -15,10 +16,13 @@ import (
 	"bankshot/server/proto"
 )
 
-// Client is one browser connection. Send must not block; Close closes the
-// connection after already-queued messages are written.
+// Client is one browser connection. Send queues msg to be written no earlier
+// than hold from now and after everything sent before it; it must not block.
+// DropPending discards messages not yet written. Close closes the connection
+// after already-queued messages are written.
 type Client interface {
-	Send(msg []byte)
+	Send(msg []byte, hold time.Duration)
+	DropPending()
 	Close()
 }
 
@@ -36,6 +40,8 @@ type Config struct {
 	TestShell     *TestShell // nil: none
 	NewRunID      func() string
 	Logf          func(format string, args ...any)
+	Clock         func() time.Duration // server clock; nil: time since New
+	RowTimeout    time.Duration        // finalize unconfirmed rows this old; 0: never
 }
 
 // Seat IDs. Index 0 of Room.seats is always P1, the host.
@@ -72,6 +78,10 @@ type Room struct {
 func New(cfg Config, log *measure.Log) *Room {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
+	}
+	if cfg.Clock == nil {
+		start := time.Now()
+		cfg.Clock = func() time.Duration { return time.Since(start) }
 	}
 	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate)}
 	r.newRun()
@@ -118,7 +128,7 @@ func (r *Room) freeSeat() int {
 func (r *Room) Join(c Client) {
 	i := r.freeSeat()
 	if i < 0 {
-		c.Send(mustJSON(proto.Notice{Type: proto.TypeFull, Message: roomFullMessage}))
+		c.Send(mustJSON(proto.Notice{Type: proto.TypeFull, Message: roomFullMessage}), 0)
 		c.Close()
 		r.cfg.Logf("rejected a third client: room full")
 		return
@@ -126,7 +136,7 @@ func (r *Room) Join(c Client) {
 	r.seats[i] = c
 	id := seatIDs[i]
 	c.Send(mustJSON(proto.Welcome{Type: proto.TypeWelcome, PlayerID: id, Host: i == 0,
-		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay}))
+		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay}), 0)
 	r.cfg.Logf("run %s: %s joined", r.runID, id)
 	if r.seats[0] != nil && r.seats[1] != nil {
 		r.startRound()
@@ -150,10 +160,45 @@ func (r *Room) Leave(c Client) {
 	}
 	r.newRun()
 	if s := r.seats[0]; s != nil {
-		s.Send(mustJSON(proto.Lobby{Type: proto.TypeLobby, Room: r.phase, NextDelay: r.nextDelay,
-			PlayerID: seatIDs[0], Host: true, RunID: r.runID,
-			Message: "Your opponent left. You are now Blue P1 (host). Waiting for a new opponent."}))
+		// Held messages from the cancelled pairing must not reach the survivor
+		// after it has moved on to the new run.
+		s.DropPending()
+		r.sendLobby(0, "Your opponent left. You are now Blue P1 (host). Waiting for a new opponent.")
 	}
+}
+
+// sendLobby tells the player in seat i the lobby state. It is never held, but
+// P2's queue still keeps it behind any gameplay message held before it.
+func (r *Room) sendLobby(i int, message string) {
+	r.seats[i].Send(mustJSON(proto.Lobby{Type: proto.TypeLobby, Room: r.phase, NextDelay: r.nextDelay,
+		PlayerID: seatIDs[i], Host: i == 0, RunID: r.runID, Message: message}), 0)
+}
+
+// setDelay changes the next round's P2 delay. Only the host may, only between
+// rounds, and only to an offered value. An accepted value is echoed to both
+// players; a refused one is answered to the sender with the unchanged value,
+// so its selector snaps back.
+func (r *Room) setDelay(seat int, delayMs int) {
+	var why string
+	switch {
+	case seat != 0:
+		why = "Only the host can change the delay."
+	case r.phase == proto.RoomPlaying:
+		why = "The delay can only change between rounds."
+	case !slices.Contains(AllowedDelays, delayMs):
+		why = fmt.Sprintf("%d ms is not one of the offered delays.", delayMs)
+	default:
+		r.nextDelay = delayMs
+		r.cfg.Logf("run %s: next P2 delay set to %d ms", r.runID, delayMs)
+		for i, s := range r.seats {
+			if s != nil {
+				r.sendLobby(i, "")
+			}
+		}
+		return
+	}
+	r.cfg.Logf("run %s: setDelay %d from %s refused: %s", r.runID, delayMs, seatIDs[seat], why)
+	r.sendLobby(seat, why)
 }
 
 // Handle processes one browser message that arrived at time at (server clock).
@@ -185,7 +230,7 @@ func (r *Room) Handle(c Client, data []byte, at time.Duration) {
 	case proto.TypeRestart:
 		r.restart(i, in)
 	case proto.TypeSetDelay:
-		// Chunk 3: delay selection while waiting or finished.
+		r.setDelay(i, in.DelayMs)
 	default:
 		r.cfg.Logf("%s sent unknown message type %q", id, in.Type)
 	}
@@ -225,6 +270,10 @@ func (r *Room) restart(seat int, in proto.Inbound) {
 // Bounces are sent from the tick that detects them, never held for a
 // snapshot, and an end follows the bounces of its own tick.
 func (r *Room) Tick() {
+	if r.cfg.RowTimeout > 0 {
+		// Runs in every phase: rows of a finished round still time out.
+		r.log.Expire(r.cfg.Clock(), r.cfg.RowTimeout)
+	}
 	if r.phase != proto.RoomPlaying {
 		return
 	}
@@ -232,7 +281,7 @@ func (r *Room) Tick() {
 	ev := r.world.Step(r.dt)
 	for _, b := range ev.Bounces {
 		r.bounceID++
-		r.log.Open(measure.Key{RunID: r.runID, RoundID: r.roundID, BounceID: r.bounceID}, r.activeDelay)
+		r.log.Open(measure.Key{RunID: r.runID, RoundID: r.roundID, BounceID: r.bounceID}, r.activeDelay, r.cfg.Clock())
 		r.broadcast(proto.Bounce{Type: proto.TypeBounce, Common: r.common(), BounceID: r.bounceID,
 			ShellID: b.ShellID, X: proto.R2(b.X), Y: proto.R2(b.Y), VX: proto.R2(b.VX), VY: proto.R2(b.VY)})
 	}
@@ -285,12 +334,14 @@ func (r *Room) common() proto.Common {
 }
 
 // broadcast serializes msg once, at creation, and sends the same bytes to both
-// players, so a held copy can never change when the world moves on.
+// players, so a held copy can never change when the world moves on. P1 gets
+// it at once; P2's copy is held for the round's delay (plan §4).
 func (r *Room) broadcast(msg any) {
 	b := mustJSON(msg)
-	for _, s := range r.seats {
+	holds := [2]time.Duration{0, time.Duration(r.activeDelay) * time.Millisecond}
+	for i, s := range r.seats {
 		if s != nil {
-			s.Send(b)
+			s.Send(b, holds[i])
 		}
 	}
 }

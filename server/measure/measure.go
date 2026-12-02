@@ -70,22 +70,33 @@ type Sink interface{ Write(Row) }
 // Log tracks pending rows. It is not safe for concurrent use: only the room
 // goroutine calls it.
 type Log struct {
-	pending map[Key]*Row
+	pending map[Key]*pendingRow
 	sink    Sink
+}
+
+type pendingRow struct {
+	Row
+	openedAt time.Duration
 }
 
 // NewLog returns a Log that hands finished rows to sink.
 func NewLog(sink Sink) *Log {
-	return &Log{pending: make(map[Key]*Row), sink: sink}
+	return &Log{pending: make(map[Key]*pendingRow), sink: sink}
 }
 
-// Open creates the pending row for a bounce the simulation just generated,
-// latching the P2 delay in force.
-func (l *Log) Open(k Key, delayMs int) {
+// Open creates the pending row for a bounce the simulation generated at time
+// at, latching the P2 delay in force.
+func (l *Log) Open(k Key, delayMs int, at time.Duration) {
 	if _, ok := l.pending[k]; ok {
 		return
 	}
-	l.pending[k] = &Row{Key: k, DelayMs: delayMs}
+	l.pending[k] = &pendingRow{Row: Row{Key: k, DelayMs: delayMs}, openedAt: at}
+}
+
+// Expire writes every pending row opened at least maxAge before now, as it
+// stands (the plan's confirmation timeout).
+func (l *Log) Expire(now, maxAge time.Duration) {
+	l.finalize(func(r *pendingRow) bool { return now-r.openedAt >= maxAge })
 }
 
 // Ack fills player's slot if it is empty. It reports whether the
@@ -106,37 +117,37 @@ func (l *Log) Ack(k Key, player string, at time.Duration) bool {
 	}
 	if r.HasP1 && r.HasP2 {
 		delete(l.pending, k)
-		l.sink.Write(*r)
+		l.sink.Write(r.Row)
 	}
 	return true
 }
 
 // FinalizeRun writes every pending row of runID as it stands (pairing teardown).
 func (l *Log) FinalizeRun(runID string) {
-	l.finalize(func(k Key) bool { return k.RunID == runID })
+	l.finalize(func(r *pendingRow) bool { return r.RunID == runID })
 }
 
 // FinalizeAll writes every pending row (orderly shutdown).
 func (l *Log) FinalizeAll() {
-	l.finalize(func(Key) bool { return true })
+	l.finalize(func(*pendingRow) bool { return true })
 }
 
 // finalize writes the matching pending rows in run, round, bounce order so the
 // CSV reads in event order.
-func (l *Log) finalize(match func(Key) bool) {
-	var rows []*Row
+func (l *Log) finalize(match func(*pendingRow) bool) {
+	var rows []*pendingRow
 	for k, r := range l.pending {
-		if match(k) {
+		if match(r) {
 			rows = append(rows, r)
 			delete(l.pending, k)
 		}
 	}
-	slices.SortFunc(rows, func(a, b *Row) int {
+	slices.SortFunc(rows, func(a, b *pendingRow) int {
 		return cmp.Or(cmp.Compare(a.RunID, b.RunID), cmp.Compare(a.RoundID, b.RoundID),
 			cmp.Compare(a.BounceID, b.BounceID))
 	})
 	for _, r := range rows {
-		l.sink.Write(*r)
+		l.sink.Write(r.Row)
 	}
 }
 

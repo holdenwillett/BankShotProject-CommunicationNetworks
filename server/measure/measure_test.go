@@ -53,7 +53,7 @@ func TestLogCompleteRowWrittenOnSecondAck(t *testing.T) {
 	sink := &fakeSink{}
 	l := NewLog(sink)
 	k := Key{"run-a", 1, 1}
-	l.Open(k, 100)
+	l.Open(k, 100, 0)
 	if !l.Ack(k, "P2", ms(20)) {
 		t.Fatal("first P2 ack not recorded")
 	}
@@ -89,7 +89,7 @@ func TestLogIgnoresBadAcks(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			sink := &fakeSink{}
 			l := NewLog(sink)
-			l.Open(k, 0)
+			l.Open(k, 0, 0)
 			if l.Ack(tt.key, tt.player, ms(1)) {
 				t.Error("bad ack recorded")
 			}
@@ -105,7 +105,7 @@ func TestLogDuplicateAckNeverOverwrites(t *testing.T) {
 	sink := &fakeSink{}
 	l := NewLog(sink)
 	k := Key{"run-a", 1, 1}
-	l.Open(k, 0)
+	l.Open(k, 0, 0)
 	l.Ack(k, "P1", ms(5))
 	if l.Ack(k, "P1", ms(9)) {
 		t.Error("duplicate P1 ack recorded")
@@ -122,10 +122,10 @@ func TestLogDuplicateAckNeverOverwrites(t *testing.T) {
 func TestLogFinalizeRunOnlyThatRunInOrder(t *testing.T) {
 	sink := &fakeSink{}
 	l := NewLog(sink)
-	l.Open(Key{"run-a", 2, 3}, 0)
-	l.Open(Key{"run-a", 1, 2}, 0)
-	l.Open(Key{"run-a", 1, 1}, 0)
-	l.Open(Key{"run-b", 1, 1}, 0)
+	l.Open(Key{"run-a", 2, 3}, 0, 0)
+	l.Open(Key{"run-a", 1, 2}, 0, 0)
+	l.Open(Key{"run-a", 1, 1}, 0, 0)
+	l.Open(Key{"run-b", 1, 1}, 0, 0)
 	l.Ack(Key{"run-a", 1, 2}, "P1", ms(3))
 
 	l.FinalizeRun("run-a")
@@ -156,11 +156,39 @@ func TestLogOpenTwiceKeepsFirstRow(t *testing.T) {
 	sink := &fakeSink{}
 	l := NewLog(sink)
 	k := Key{"run-a", 1, 1}
-	l.Open(k, 0)
+	l.Open(k, 0, 0)
 	l.Ack(k, "P1", ms(1))
-	l.Open(k, 200)
+	l.Open(k, 200, 0)
 	l.Ack(k, "P2", ms(2))
 	if len(sink.rows) != 1 || sink.rows[0].DelayMs != 0 || !sink.rows[0].HasP1 {
 		t.Fatalf("rows = %+v", sink.rows)
+	}
+}
+
+func TestLogExpireFinalizesOnlyOldRows(t *testing.T) {
+	sink := &fakeSink{}
+	l := NewLog(sink)
+	old, mid, fresh := Key{"run-a", 1, 1}, Key{"run-a", 1, 2}, Key{"run-a", 1, 3}
+	l.Open(old, 0, 1*time.Second)
+	l.Open(mid, 0, 2*time.Second)
+	l.Open(fresh, 0, 4*time.Second)
+	l.Ack(old, "P1", 1100*time.Millisecond)
+
+	l.Expire(6*time.Second-time.Nanosecond, 5*time.Second) // old is 1 ns short of 5 s
+	if len(sink.rows) != 0 {
+		t.Fatalf("expired too early: %+v", sink.rows)
+	}
+	l.Expire(7*time.Second, 5*time.Second) // old and mid are >= 5 s old
+	if len(sink.rows) != 2 || sink.rows[0].Key != old || sink.rows[1].Key != mid {
+		t.Fatalf("rows = %+v, want old then mid", sink.rows)
+	}
+	if sink.rows[0].Status() != "missing_p2" || sink.rows[1].Status() != "missing_both" {
+		t.Errorf("statuses = %s, %s", sink.rows[0].Status(), sink.rows[1].Status())
+	}
+	if l.Ack(old, "P2", 7*time.Second) {
+		t.Error("ack accepted after the row timed out")
+	}
+	if l.Pending() != 1 {
+		t.Errorf("Pending() = %d, want the fresh row", l.Pending())
 	}
 }

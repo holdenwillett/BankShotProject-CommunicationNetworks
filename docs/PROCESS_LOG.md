@@ -84,6 +84,22 @@ _No team test results recorded yet._
   after any step.
 - Status: UNVERIFIED on two laptops. Holden should try how sliding around the other tank feels.
 
+### 2026-12-01: P2 hold queue, delay selector, row timeout (build only, not a test result)
+- Built by: Henry with Claude
+- What was built: `server/delivery`, one first-in, first-out queue per browser. Each message is due
+  at enqueue time + its hold and is released by the queue's own timer, not the 60 Hz tick. P2's
+  `start`/`state`/`bounce`/`end` get the round's delay; everything else (and all of P1's) gets 0.
+  Lobby messages to P2 queue behind held gameplay, so they can't overtake an `end`. The survivor's
+  queue is emptied when a pairing ends. `setDelay` is host-only, between rounds, 0/100/200;
+  unconfirmed CSV rows are written after 5 s. `-debug` writes per-message enqueue/release/write times.
+- What Claude checked: `go test -race ./...` passes, including order across a rematch at a shorter
+  delay, a WebSocket test where P2's `start` arrives at least 90 ms after P1's at 100 ms, and the 5 s
+  timeout. Smoke run of the real binary on **one machine over loopback** at 200 ms with scripted
+  clients that confirm on receipt: `delta_ms` 200.064 and 200.305; across 119 held P2 messages the
+  actual hold was min 200.007, median 200.429, max 201.050 ms.
+- Not yet done: nothing over Wi-Fi, in a browser, or on two laptops. A4 and A5 stay UNVERIFIED: the
+  loopback numbers only show the queue itself, not the network or rendering.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -95,7 +111,7 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 | A2 | Both browsers draw at a steady ~60 Hz while the tab is in front. | A cue waits for the next animation frame. A throttled tab (battery saver, hidden, minimized, other window focused) can wait hundreds of ms or never confirm. In Claude's in-app preview pane, frames ran at about 6 Hz and receive→send was 400–800 ms. That was not a team test, but it shows how large this effect can get. | Open both laptops with `?debug`. Read "frame … ms" and "long frames" during the pilot. Note each display's refresh rate (60/120/144 Hz) and whether it's plugged in. | UNVERIFIED |
 | A3 | The 0 ms baseline is **not** zero, and that's expected. | Laptop mode: P1's browser runs on the host (loopback), but P2's bounce and confirmation both cross Wi-Fi. Homelab mode: both players cross the network, so the baseline should be closer to zero but still not exactly zero (two different laptops and paths). The homelab is on Wi-Fi as of Dec 1 (Ethernet to check). Expect a small positive gap at 0 ms with occasional spikes. | Run the 0 ms set first. Report its median and range, and subtract it from the 100 and 200 ms medians. | UNVERIFIED |
 | A4 | The hold applies once, only to server→P2 messages. Input and `bounceDrawn` are not held. | If the return path were also held, the gap would approach 2× the setting (≈400 ms at 200). | At 200 ms, (median gap) − (0 ms median) should be close to 200, not 400. In Wireshark, P2's `bounceDrawn` should follow P2's `bounce` within a frame or two. | UNVERIFIED |
-| A5 | The P2 queue releases each message close to its due time. | If the queue is drained on the 60 Hz tick, delivery can be up to 16.7 ms late (100 → 100–117 ms). Timers can also fire late when the event loop is busy. | Run the plan's debug acceptance check (log enqueue and send times) and report the distribution of actual hold, not just the setting. Ask Henry whether the queue drains on a timer or on the tick. | UNVERIFIED |
+| A5 | The P2 queue releases each message close to its due time. | If the queue is drained on the 60 Hz tick, delivery can be up to 16.7 ms late (100 → 100–117 ms). Timers can also fire late when the event loop is busy. | Run the server with `-debug` and report the distribution of `actual_hold_ms` for P2's held messages from `logs/delivery-*.csv`, not just the setting. The queue drains on its own timer, not the tick (Dec 1). | UNVERIFIED |
 | A6 | `bounce` is sent the moment the simulation detects contact, not held for the next 20 Hz snapshot. | Batching with snapshots adds 0–50 ms to both players. It mostly cancels in the gap but blurs the video. | In the capture, bounce frames should appear between state frames. In the CSV, bounce ticks should not all be multiples of 3. | UNVERIFIED |
 | A7 | Small WebSocket frames leave immediately (no Nagle coalescing). | Coalescing would add irregular delays to tiny frames like `bounceDrawn`. Go enables `TCP_NODELAY` on TCP connections by default, but we haven't confirmed that for our setup. | In Wireshark, each `bounce` and `bounceDrawn` should be its own TCP segment, with no regular ~40 ms or ~200 ms stalls. | UNVERIFIED |
 | A8 | The phone video can resolve the delay. | At 30 fps each "first visible frame" is quantized to 33 ms, a third of the 100 ms effect. Phones often record variable frame rate. | Check the clip's real frame rate in the file metadata. Prefer 120/240 fps slow-motion if the label stays readable. Use frame timestamps when the rate is variable. | UNVERIFIED |

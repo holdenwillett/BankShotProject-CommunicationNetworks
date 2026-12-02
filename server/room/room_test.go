@@ -14,11 +14,17 @@ import (
 type fakeClient struct {
 	name   string
 	msgs   [][]byte
+	holds  []time.Duration // hold requested for each message in msgs
+	drops  int             // DropPending calls
 	closed bool
 }
 
-func (f *fakeClient) Send(b []byte) { f.msgs = append(f.msgs, b) }
-func (f *fakeClient) Close()        { f.closed = true }
+func (f *fakeClient) Send(b []byte, hold time.Duration) {
+	f.msgs = append(f.msgs, b)
+	f.holds = append(f.holds, hold)
+}
+func (f *fakeClient) Close()       { f.closed = true }
+func (f *fakeClient) DropPending() { f.drops++ }
 
 // take returns and clears the messages received so far, decoded.
 func (f *fakeClient) take(t *testing.T) []map[string]any {
@@ -31,9 +37,14 @@ func (f *fakeClient) take(t *testing.T) []map[string]any {
 		}
 		out = append(out, m)
 	}
-	f.msgs = nil
+	f.msgs, f.holds = nil, nil
 	return out
 }
+
+// fakeClock is the room's server clock in tests.
+type fakeClock struct{ now time.Duration }
+
+func (c *fakeClock) read() time.Duration { return c.now }
 
 type sink struct{ rows []measure.Row }
 
@@ -43,10 +54,14 @@ func (s *sink) Write(r measure.Row) { s.rows = append(s.rows, r) }
 // right wall's contact line (x = 955) bounces on the first tick.
 var nearWall = &TestShell{X: 952, Y: 270, VX: 320, VY: 0}
 
-func newRoom(ts *TestShell) (*Room, *sink) {
+func newRoom(ts *TestShell) (*Room, *sink) { return newRoomClock(ts, &fakeClock{}) }
+
+func newRoomClock(ts *TestShell, clk *fakeClock) (*Room, *sink) {
 	n := 0
 	s := &sink{}
 	r := New(Config{
+		Clock:         clk.read,
+		RowTimeout:    5 * time.Second,
 		Game:          game.DefaultConfig(),
 		TickRate:      60,
 		SnapshotEvery: 3,

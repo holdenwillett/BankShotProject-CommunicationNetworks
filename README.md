@@ -5,9 +5,10 @@ numbered "Bounce #N" cue. The project measures how the timing changes when the s
 updates for 0, 100 or 200 ms. See `docs/IMPLEMENTATION_PLAN.md`, the message contract in
 `docs/PROTOCOL.md`, and the dated `docs/PROCESS_LOG.md`.
 
-**Status (Dec 1):** a complete duel is built: join, drive, fire, wall bounces, hits (first hit loses,
-same-tick double hit is a draw), host restart, and both browsers' confirmations in the CSV. The P2
-delay setting is carried in messages but not applied yet (Chunk 3).
+**Status (Dec 1):** the server side of the experiment is built: a complete duel (drive, fire, wall
+bounces, hits, draws, tank collision, host restart), the host's 0/100/200 ms P2 delay applied by a
+hold queue, and the timing CSV with a 5 s timeout for missing confirmations. Not yet tested on two
+laptops.
 
 ## Run it on a laptop
 
@@ -48,6 +49,7 @@ works for casual play, but don't use it for measurements: it adds a tunnel to ev
 | `-addr` | `:8080` | listen address |
 | `-logdir` | `logs` | where `<runId>.csv` timing logs go |
 | `-public` | (built in) | serve the browser client from a folder, e.g. `-public ./public` while editing it |
+| `-debug` | `false` | also write `logs/delivery-<start>.csv`: enqueue, release and write time of every message sent, to check the P2 hold |
 | `-test-shell` | `false` | place one demo shell (owned by P1) at round start so a bounce happens without firing; it can hit a tank |
 
 Add `?debug` to the page URL for the timing panel. `?fixture` runs the client offline with no server.
@@ -63,7 +65,12 @@ run_id,round_id,bounce_id,delay_ms,p1_ack_ms,p2_ack_ms,delta_ms,status
 
 `p1_ack_ms` and `p2_ack_ms` are when each browser's `bounceDrawn` reached the server, in ms since the
 server started. `delta_ms` is `p2 − p1`; positive means P2 confirmed later. A row whose player never
-confirmed shows `missing_p1`, `missing_p2` or `missing_both` with the time left blank.
+confirmed within 5 s (or who left, or when the server stopped) shows `missing_p1`, `missing_p2` or
+`missing_both` with the time left blank.
+
+With `-debug`, `delivery-<start>.csv` has one row per message sent: `hold_ms` is the hold the room
+asked for (the round's delay for P2's gameplay messages, otherwise 0) and `actual_hold_ms` is how long
+the queue really held it.
 
 (That sample row comes from a scripted smoke test on one machine, not from two laptops.)
 

@@ -49,7 +49,7 @@ new `runId` keeps old rounds from looking stale.
 |---|---|---|
 | `input` | `roundId`, `drive` (−1/0/1), `turn` (−1/0/1) | When the held W/S/A/D state changes, on focus loss (zeros), and right after `start` if keys are held. |
 | `fire` | `roundId` | Once per Space press (key repeat ignored). |
-| `setDelay` | `delayMs` (0/100/200) | Host changes the selector while waiting or finished. |
+| `setDelay` | `delayMs` (0/100/200) | Host changes the selector while waiting or finished. Accepted: both players get a `lobby` with the new `nextDelay`. Refused (guest, during play, value not offered): only the sender gets a `lobby` with the unchanged `nextDelay` and a `message`. |
 | `restart` | `roundId` (the finished round), `delayMs` | Host clicks Restart. The button disables itself until the next `start`/`lobby`. |
 | `bounceDrawn` | `runId`, `roundId`, `bounceId` | Once per cue, right after the animation frame that first draws it returns from its canvas calls. |
 

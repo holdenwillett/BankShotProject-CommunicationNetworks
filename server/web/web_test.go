@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"bankshot/server/delivery"
 	"bankshot/server/game"
 	"bankshot/server/measure"
 	"bankshot/server/room"
@@ -24,6 +25,12 @@ func (c chanSink) Write(r measure.Row) { c <- r }
 
 // setup runs a real hub, ticking at 60 Hz, behind an httptest server.
 func setup(t *testing.T) (url string, rows chanSink) {
+	url, rows, _ = setupSent(t)
+	return url, rows
+}
+
+// setupSent is setup that also reports every delivered message.
+func setupSent(t *testing.T) (url string, rows chanSink, sent chan delivery.Sent) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	rows = make(chanSink, 16)
@@ -39,13 +46,20 @@ func setup(t *testing.T) (url string, rows chanSink) {
 
 	start := time.Now()
 	static := fstest.MapFS{"index.html": {Data: []byte("<!doctype html>bankshot")}}
-	srv := httptest.NewServer(NewHandler(ctx, hub, static, func() time.Duration { return time.Since(start) }, t.Logf))
+	sent = make(chan delivery.Sent, 1024)
+	onSent := func(addr string, s delivery.Sent) {
+		select {
+		case sent <- s:
+		default:
+		}
+	}
+	srv := httptest.NewServer(NewHandler(ctx, hub, static, func() time.Duration { return time.Since(start) }, t.Logf, onSent))
 	t.Cleanup(func() {
 		cancel()
 		srv.Close()
 		<-hubDone
 	})
-	return srv.URL, rows
+	return srv.URL, rows, sent
 }
 
 func dial(t *testing.T, url string) *websocket.Conn {
@@ -167,5 +181,47 @@ func TestDisconnectPromotesSurvivor(t *testing.T) {
 	l := readUntil(t, p2, "lobby")
 	if l["playerId"] != "P1" || l["host"] != true || l["room"] != "waiting" {
 		t.Fatalf("lobby = %v", l)
+	}
+}
+
+// Plan §6 "Selector and queue" end to end: with 100 ms chosen while waiting,
+// P2's start reaches P2 at least ~100 ms after P1's, and the queue really held
+// it that long.
+func TestP2ReceivesStartAfterTheDelay(t *testing.T) {
+	url, _, sent := setupSent(t)
+	p1 := dial(t, url)
+	read(t, p1) // welcome
+	send(t, p1, `{"type":"setDelay","delayMs":100}`)
+	if l := read(t, p1); l["type"] != "lobby" || l["nextDelay"] != float64(100) {
+		t.Fatalf("setDelay echo = %v", l)
+	}
+	p2 := dial(t, url)
+	read(t, p2) // welcome: never held
+
+	if s := read(t, p1); s["type"] != "start" || s["delayMs"] != float64(100) {
+		t.Fatalf("P1 start = %v", s)
+	}
+	t1 := time.Now()
+	if s := read(t, p2); s["type"] != "start" {
+		t.Fatalf("P2 got %v", s)
+	}
+	if gap := time.Since(t1); gap < 90*time.Millisecond {
+		t.Errorf("P2's start arrived %v after P1's, want about 100 ms", gap)
+	}
+
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case s := <-sent:
+			if s.Hold == 0 {
+				continue
+			}
+			if s.Hold != 100*time.Millisecond || s.Released-s.Enqueued < s.Hold {
+				t.Fatalf("held message: hold %v, actually held %v", s.Hold, s.Released-s.Enqueued)
+			}
+			return
+		case <-timeout:
+			t.Fatal("no held message reported")
+		}
 	}
 }

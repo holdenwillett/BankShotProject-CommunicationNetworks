@@ -20,9 +20,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"bankshot/server/delivery"
 	"bankshot/server/game"
 	"bankshot/server/measure"
 	"bankshot/server/room"
@@ -33,8 +35,9 @@ import (
 var embedded embed.FS
 
 const (
-	tickRate      = 60 // simulation steps per second
-	snapshotEvery = 3  // 60 / 3 = 20 Hz state broadcasts
+	tickRate      = 60              // simulation steps per second
+	snapshotEvery = 3               // 60 / 3 = 20 Hz state broadcasts
+	rowTimeout    = 5 * time.Second // unconfirmed bounce rows are written after this (plan §5)
 )
 
 func main() {
@@ -44,16 +47,18 @@ func main() {
 		"copy built into the binary (use ./public while editing the client)")
 	testShell := flag.Bool("test-shell", false, "place one demo shell (owned by P1) at round start so a bounce "+
 		"happens without firing; it can hit a tank like any other shell")
+	debug := flag.Bool("debug", false, "also write <logdir>/delivery-<start>.csv: enqueue, release and write "+
+		"times of every message sent, to check the P2 hold (plan §6, Process Log A5)")
 	flag.Parse()
 
 	log.SetPrefix("[bankshot] ")
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
-	if err := run(*addr, *logDir, *publicDir, *testShell); err != nil {
+	if err := run(*addr, *logDir, *publicDir, *testShell, *debug); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(addr, logDir, publicDir string, testShell bool) error {
+func run(addr, logDir, publicDir string, testShell, debug bool) error {
 	start := time.Now() // time.Since reads Go's monotonic clock
 	clock := func() time.Duration { return time.Since(start) }
 
@@ -65,6 +70,22 @@ func run(addr, logDir, publicDir string, testShell bool) error {
 	if err != nil {
 		return err
 	}
+	var onSent func(string, delivery.Sent)
+	if debug {
+		path := filepath.Join(logDir, "delivery-"+time.Now().Format("20060102-150405")+".csv")
+		dlog, err := delivery.NewDebugLog(path)
+		if err != nil {
+			csvw.Close()
+			return err
+		}
+		defer func() {
+			if err := dlog.Close(); err != nil {
+				log.Printf("delivery log: %v", err)
+			}
+		}()
+		onSent = dlog.Record
+		log.Printf("debug: delivery times in %s", path)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -75,6 +96,8 @@ func run(addr, logDir, publicDir string, testShell bool) error {
 		SnapshotEvery: snapshotEvery,
 		NewRunID:      newRunID,
 		Logf:          log.Printf,
+		Clock:         clock,
+		RowTimeout:    rowTimeout,
 	}
 	if testShell {
 		// Same opening shot as the offline fixture: a slight angle so the
@@ -94,7 +117,7 @@ func run(addr, logDir, publicDir string, testShell bool) error {
 		csvw.Close()
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
-	srv := &http.Server{Handler: web.NewHandler(ctx, hub, static, clock, log.Printf)}
+	srv := &http.Server{Handler: web.NewHandler(ctx, hub, static, clock, log.Printf, onSent)}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 

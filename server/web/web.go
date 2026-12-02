@@ -5,21 +5,19 @@ package web
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"bankshot/server/delivery"
 	"bankshot/server/room"
 )
 
-const (
-	outboxSize   = 256 // messages queued per client before it counts as stuck
-	writeTimeout = 5 * time.Second
-)
+const writeTimeout = 5 * time.Second
 
 type handler struct {
 	ctx    context.Context // ends every connection on shutdown
@@ -27,13 +25,19 @@ type handler struct {
 	static http.Handler
 	clock  func() time.Duration
 	logf   func(string, ...any)
+	onSent func(addr string, s delivery.Sent)
 }
 
 // NewHandler serves files from static and upgrades WebSocket requests. clock
-// is the server's monotonic clock used for confirmation arrival times.
+// is the server's monotonic clock, used for confirmation arrival times and
+// delivery timestamps. onSent, if not nil, is told about every message
+// written to a browser (the -debug delivery log).
 func NewHandler(ctx context.Context, hub *room.Hub, static fs.FS, clock func() time.Duration,
-	logf func(string, ...any)) http.Handler {
-	return &handler{ctx: ctx, hub: hub, static: http.FileServerFS(static), clock: clock, logf: logf}
+	logf func(string, ...any), onSent func(addr string, s delivery.Sent)) http.Handler {
+	if onSent == nil {
+		onSent = func(string, delivery.Sent) {}
+	}
+	return &handler{ctx: ctx, hub: hub, static: http.FileServerFS(static), clock: clock, logf: logf, onSent: onSent}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,8 +57,8 @@ func (h *handler) serveWS(w http.ResponseWriter, r *http.Request) {
 		h.logf("websocket accept from %s: %v", r.RemoteAddr, err)
 		return
 	}
-	c := &client{conn: conn, out: make(chan []byte, outboxSize), done: make(chan struct{}), logf: h.logf,
-		addr: r.RemoteAddr}
+	c := &client{conn: conn, addr: r.RemoteAddr, logf: h.logf, done: make(chan struct{})}
+	c.q = delivery.NewQueue(h.clock, c.write, func(s delivery.Sent) { h.onSent(c.addr, s) })
 	go c.writeLoop()
 	h.logf("connection from %s", c.addr)
 
@@ -69,65 +73,54 @@ func (h *handler) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		h.hub.Handle(c, data, at)
 	}
+	c.q.DropPending() // the browser is gone; nothing queued can reach it
 	h.hub.Leave(c)
 	c.Close()
 	<-c.done
 	h.logf("connection from %s closed", c.addr)
 }
 
-// client is one browser. Send never blocks the room: messages go to a
-// buffered outbox drained by writeLoop, in order.
+// client is one browser. Its messages go through a delivery.Queue, which
+// holds each one for the time the room asked and writes them in order on the
+// writeLoop goroutine, so Send never blocks the room.
 type client struct {
 	conn *websocket.Conn
 	addr string
 	logf func(string, ...any)
-
-	mu     sync.Mutex
-	out    chan []byte
-	closed bool
-	done   chan struct{}
+	q    *delivery.Queue
+	done chan struct{}
 }
 
-func (c *client) Send(b []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return
-	}
-	select {
-	case c.out <- b:
-	default:
-		// The browser stopped reading. Dropping a gameplay message would break
-		// ordering, so end the connection instead.
-		c.logf("%s outbox full; closing", c.addr)
-		c.closed = true
-		close(c.out)
+func (c *client) Send(b []byte, hold time.Duration) {
+	if !c.q.Push(b, hold) {
+		// Full (the browser stopped reading), closed or broken. Skipping a
+		// gameplay message would break ordering, so end the connection.
+		c.logf("%s: message not queued; closing the connection", c.addr)
+		c.conn.CloseNow()
 	}
 }
 
-func (c *client) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.closed {
-		c.closed = true
-		close(c.out)
+func (c *client) DropPending() {
+	if n := c.q.DropPending(); n > 0 {
+		c.logf("%s: dropped %d queued messages", c.addr, n)
 	}
 }
 
-// writeLoop writes queued messages, then closes the connection normally once
-// Close was called and the outbox is empty.
+func (c *client) Close() { c.q.Close() }
+
+func (c *client) write(b []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	return c.conn.Write(ctx, websocket.MessageText, b)
+}
+
+// writeLoop delivers queued messages until Close, then closes the connection
+// normally; on a write error it drops the connection.
 func (c *client) writeLoop() {
 	defer close(c.done)
-	for b := range c.out {
-		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-		err := c.conn.Write(ctx, websocket.MessageText, b)
-		cancel()
-		if err != nil {
-			c.conn.CloseNow()
-			for range c.out { // discard the rest until Close
-			}
-			return
-		}
+	if err := c.q.Run(); errors.Is(err, delivery.ErrClosed) {
+		c.conn.Close(websocket.StatusNormalClosure, "")
+		return
 	}
-	c.conn.Close(websocket.StatusNormalClosure, "")
+	c.conn.CloseNow()
 }
