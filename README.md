@@ -5,8 +5,9 @@ numbered "Bounce #N" cue. The project measures how the timing changes when the s
 updates for 0, 100 or 200 ms. See `docs/IMPLEMENTATION_PLAN.md`, the message contract in
 `docs/PROTOCOL.md`, and the dated `docs/PROCESS_LOG.md`.
 
-**Status (Dec 1):** the first-milestone path is built: join, a round with a demo shell, wall bounces,
-both browsers' confirmations in the CSV. Driving, hits, restart and the P2 delay come next.
+**Status (Dec 1):** a complete duel is built: join, drive, fire, wall bounces, hits (first hit loses,
+same-tick double hit is a draw), host restart, and both browsers' confirmations in the CSV. The P2
+delay setting is carried in messages but not applied yet (Chunk 3).
 
 ## Run it on a laptop
 
@@ -47,7 +48,7 @@ works for casual play, but don't use it for measurements: it adds a tunnel to ev
 | `-addr` | `:8080` | listen address |
 | `-logdir` | `logs` | where `<runId>.csv` timing logs go |
 | `-public` | (built in) | serve the browser client from a folder, e.g. `-public ./public` while editing it |
-| `-test-shell` | `true` | place one demo shell at round start so a bounce happens without firing |
+| `-test-shell` | `false` | place one demo shell (owned by P1) at round start so a bounce happens without firing; it can hit a tank |
 
 Add `?debug` to the page URL for the timing panel. `?fixture` runs the client offline with no server.
 

@@ -114,7 +114,7 @@ func TestStepWallBounces(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := emptyWorld()
 			s := w.AddShell("P1", tt.x, tt.y, tt.vx, tt.vy)
-			got := w.Step(dt)
+			got := w.Step(dt).Bounces
 			if len(got) != len(tt.want) {
 				t.Fatalf("Step() returned %d bounces %+v, want %d", len(got), got, len(tt.want))
 			}
@@ -198,9 +198,16 @@ func TestFireFlushAgainstWallSpawnsInsideAndBounces(t *testing.T) {
 	if s.X < 5 || s.X > 955 {
 		t.Fatalf("shell spawned outside arena at x=%.3f", s.X)
 	}
-	got := w.Step(dt)
-	if len(got) != 1 || !near(got[0].X, 5) || got[0].VX <= 0 {
-		t.Fatalf("bounces = %+v, want one at the left wall moving right", got)
+	ev := w.Step(dt)
+	if len(ev.Bounces) != 1 || !near(ev.Bounces[0].X, 5) || ev.Bounces[0].VX <= 0 {
+		t.Fatalf("bounces = %+v, want one at the left wall moving right", ev.Bounces)
+	}
+	// The clamped shell starts inside its own tank. After the bounce the
+	// shooter is a valid target, so firing point-blank into a wall is an
+	// immediate self-knockout (plan §3 rules; gameplay call for Holden).
+	want := &Result{Winner: "P2", Shooter: "P1", Eliminated: "P1"}
+	if ev.Result == nil || *ev.Result != *want {
+		t.Fatalf("Result = %+v, want %+v", ev.Result, want)
 	}
 }
 

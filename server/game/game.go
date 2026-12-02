@@ -47,6 +47,8 @@ type Tank struct {
 	Heading    float64
 	Alive      bool
 	lastFireAt float64
+	drive      int // held input: -1 reverse, 0, 1 forward
+	turn       int // held input: -1 counter-clockwise, 0, 1 clockwise
 }
 
 // Shell is a live projectile.
@@ -68,6 +70,29 @@ type Bounce struct {
 	VX, VY  float64
 }
 
+// Hit is a shell reaching a tank. At is seconds into the Step that found it.
+type Hit struct {
+	ShellID int
+	Shooter string
+	Victim  string
+	At      float64
+}
+
+// Result ends a round. A draw has every field empty.
+type Result struct {
+	Winner     string
+	Shooter    string
+	Eliminated string
+}
+
+// Events is what one Step produced. Result is set on the step that ends the
+// round.
+type Events struct {
+	Bounces []Bounce
+	Hits    []Hit
+	Result  *Result
+}
+
 // World is the simulation state of one round.
 type World struct {
 	Cfg    Config
@@ -76,6 +101,7 @@ type World struct {
 	Shells []*Shell
 
 	nextShellID int
+	result      *Result
 }
 
 // NewWorld places P1 and P2 at their spawns.
@@ -99,6 +125,17 @@ func (w *World) Tank(id string) *Tank {
 	return nil
 }
 
+// SetInput records the held drive and turn for tank id, each clamped to -1, 0
+// or 1. Unknown tanks are ignored.
+func (w *World) SetInput(id string, drive, turn int) {
+	if t := w.Tank(id); t != nil {
+		t.drive, t.turn = sign(drive), sign(turn)
+	}
+}
+
+// Over reports whether the round has a result. An ended world no longer moves.
+func (w *World) Over() bool { return w.result != nil }
+
 // AddShell inserts a shell directly (test shells, fixtures).
 func (w *World) AddShell(owner string, x, y, vx, vy float64) *Shell {
 	w.nextShellID++
@@ -110,7 +147,7 @@ func (w *World) AddShell(owner string, x, y, vx, vy float64) *Shell {
 // Fire spawns a shell just beyond the barrel of tank id, respecting the cooldown.
 func (w *World) Fire(id string) (*Shell, bool) {
 	t := w.Tank(id)
-	if t == nil || !t.Alive || w.Time-t.lastFireAt < w.Cfg.FireCooldown-timeEps {
+	if t == nil || !t.Alive || w.Over() || w.Time-t.lastFireAt < w.Cfg.FireCooldown-timeEps {
 		return nil, false
 	}
 	t.lastFireAt = w.Time
@@ -124,63 +161,166 @@ func (w *World) Fire(id string) (*Shell, bool) {
 	return w.AddShell(id, x, y, cos*c.ShellSpeed, sin*c.ShellSpeed), true
 }
 
-// Step advances the world by dt seconds and returns wall bounces in the order
-// they happened.
-func (w *World) Step(dt float64) []Bounce {
-	w.Time += dt
-	var bounces []Bounce
-	for _, s := range w.Shells {
-		bounces = w.moveShell(s, dt, bounces)
+// Step advances the world by dt seconds. Tanks move first; then each shell
+// is swept along its path, bouncing off walls and stopping at the first tank
+// it reaches. Tanks hit during the step are eliminated only after every shell
+// has moved, so two tanks hit in the same step is a draw.
+func (w *World) Step(dt float64) Events {
+	if w.Over() {
+		return Events{}
 	}
-	w.expireShells()
-	return bounces
+	w.Time += dt
+	w.moveTanks(dt)
+
+	var ev Events
+	spent := make(map[*Shell]bool)
+	for _, s := range w.Shells {
+		var hit *Hit
+		ev.Bounces, hit = w.moveShell(s, dt, ev.Bounces)
+		if hit != nil {
+			ev.Hits = append(ev.Hits, *hit)
+			spent[s] = true
+		}
+	}
+	w.removeShells(spent)
+	if len(ev.Hits) > 0 {
+		w.result = w.resolve(ev.Hits)
+		ev.Result = w.result
+	}
+	return ev
 }
 
-// moveShell sweeps s through dt seconds, reflecting at each wall contact along
-// the way and consuming the remaining time after each one.
-func (w *World) moveShell(s *Shell, dt float64, out []Bounce) []Bounce {
+func (w *World) moveTanks(dt float64) {
+	c := w.Cfg
+	for _, t := range w.Tanks {
+		if !t.Alive {
+			continue
+		}
+		t.Heading += float64(t.turn) * c.TurnRate * dt
+		d := float64(t.drive) * c.TankSpeed * dt
+		t.X = clamp(t.X+math.Cos(t.Heading)*d, c.TankRadius, c.Width-c.TankRadius)
+		t.Y = clamp(t.Y+math.Sin(t.Heading)*d, c.TankRadius, c.Height-c.TankRadius)
+	}
+}
+
+// moveShell sweeps s through dt seconds. At each contact along the path it
+// either reflects off a wall and spends the remaining time, or stops at a tank
+// and returns the hit. Bounces are appended to out.
+func (w *World) moveShell(s *Shell, dt float64, out []Bounce) ([]Bounce, *Hit) {
 	r := w.Cfg.ShellRadius
 	minX, maxX := r, w.Cfg.Width-r
 	minY, maxY := r, w.Cfg.Height-r
-	remaining := dt
+	elapsed := 0.0
 	for i := 0; i < maxContactsPerStep; i++ {
+		remaining := dt - elapsed
 		// Only walls the shell is moving toward count; a shell touching a wall
 		// it is moving away from has no contact (zero-time contacts ignored).
 		tx := timeToWall(s.X, s.VX, minX, maxX)
 		ty := timeToWall(s.Y, s.VY, minY, maxY)
-		t := math.Min(tx, ty)
-		if t > remaining {
+		tWall := math.Min(tx, ty)
+
+		if tank, tTank := w.firstTankContact(s); tank != nil && tTank <= tWall && tTank <= remaining {
+			s.X += s.VX * tTank
+			s.Y += s.VY * tTank
+			return out, &Hit{ShellID: s.ID, Shooter: s.Owner, Victim: tank.ID, At: elapsed + tTank}
+		}
+		if tWall > remaining {
 			break
 		}
-		s.X += s.VX * t
-		s.Y += s.VY * t
-		if tx <= t+cornerEps {
+		s.X += s.VX * tWall
+		s.Y += s.VY * tWall
+		if tx <= tWall+cornerEps {
 			s.X = wallAt(s.VX, minX, maxX)
 			s.VX = -s.VX
 		}
-		if ty <= t+cornerEps {
+		if ty <= tWall+cornerEps {
 			s.Y = wallAt(s.VY, minY, maxY)
 			s.VY = -s.VY
 		}
+		// From here on the shooter is a valid target, even within this step.
 		s.Bounced = true
 		out = append(out, Bounce{ShellID: s.ID, Owner: s.Owner, X: s.X, Y: s.Y, VX: s.VX, VY: s.VY})
-		remaining -= t
+		elapsed += tWall
 	}
+	remaining := dt - elapsed
 	s.X += s.VX * remaining
 	s.Y += s.VY * remaining
-	return out
+	return out, nil
 }
 
-func (w *World) expireShells() {
+// firstTankContact returns the eligible tank s reaches first along its
+// current straight path and the time until contact, or nil. A shell ignores
+// its own shooter until its first bounce.
+func (w *World) firstTankContact(s *Shell) (*Tank, float64) {
+	var first *Tank
+	best := math.Inf(1)
+	for _, t := range w.Tanks {
+		if !t.Alive || (t.ID == s.Owner && !s.Bounced) {
+			continue
+		}
+		at, ok := contactTime(s.X-t.X, s.Y-t.Y, s.VX, s.VY, w.Cfg.TankRadius+w.Cfg.ShellRadius)
+		if ok && at < best {
+			first, best = t, at
+		}
+	}
+	return first, best
+}
+
+// contactTime solves |d + v·t| = rad for the first t >= 0, where d is the
+// shell's offset from the tank center. A shell already overlapping counts
+// only while it is still moving toward the center.
+func contactTime(dx, dy, vx, vy, rad float64) (float64, bool) {
+	b := dx*vx + dy*vy // half the quadratic's b term
+	if b >= 0 {
+		return 0, false // moving away or tangent: no contact ahead
+	}
+	c := dx*dx + dy*dy - rad*rad
+	if c <= 0 {
+		return 0, true
+	}
+	a := vx*vx + vy*vy
+	disc := b*b - a*c
+	if disc < 0 {
+		return 0, false
+	}
+	return (-b - math.Sqrt(disc)) / a, true
+}
+
+// resolve turns a step's hits into the round result and eliminates the
+// victims. Both tanks hit in one step is a draw (Holden, Dec 1); otherwise the
+// victim's earliest contact names the shooter.
+func (w *World) resolve(hits []Hit) *Result {
+	first := map[string]Hit{}
+	for _, h := range hits {
+		if f, ok := first[h.Victim]; !ok || h.At < f.At {
+			first[h.Victim] = h
+		}
+	}
+	for id := range first {
+		w.Tank(id).Alive = false
+	}
+	if len(first) > 1 {
+		return &Result{}
+	}
+	h := first[hits[0].Victim] // the only victim
+	res := &Result{Shooter: h.Shooter, Eliminated: h.Victim}
+	for _, t := range w.Tanks {
+		if t.ID != h.Victim {
+			res.Winner = t.ID
+		}
+	}
+	return res
+}
+
+// removeShells drops spent shells and those past their lifetime.
+func (w *World) removeShells(spent map[*Shell]bool) {
 	live := w.Shells[:0]
 	for _, s := range w.Shells {
-		if w.Time-s.BornAt < w.Cfg.ShellLife-timeEps {
+		if !spent[s] && w.Time-s.BornAt < w.Cfg.ShellLife-timeEps {
 			live = append(live, s)
 		}
 	}
-	for i := len(live); i < len(w.Shells); i++ {
-		w.Shells[i] = nil
-	}
+	clear(w.Shells[len(live):])
 	w.Shells = live
 }
 
@@ -207,3 +347,14 @@ func wallAt(v, lo, hi float64) float64 {
 }
 
 func clamp(v, lo, hi float64) float64 { return math.Min(hi, math.Max(lo, v)) }
+
+func sign(v int) int {
+	switch {
+	case v > 0:
+		return 1
+	case v < 0:
+		return -1
+	default:
+		return 0
+	}
+}

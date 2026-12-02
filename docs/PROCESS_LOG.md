@@ -56,6 +56,20 @@ _No team test results recorded yet._
 - Not yet done: no browser, no second laptop, no homelab run. Hits, driving, restart and the P2 delay
   are later chunks. Every assumption is still UNVERIFIED.
 
+### 2026-12-01: Complete duel on the server (build only, not a test result)
+- Built by: Henry with Claude
+- What was built: driving (W/S, A/D held input), shell–tank hits found along each shell's swept path
+  (earliest wall or tank contact first), the shooter ignored until the shell's first bounce,
+  first hit loses, both tanks hit in one tick is a draw (`end` with `winner: null`), the scene freezes
+  at `end`, and host-only `restart` for the finished round at 0/100/200 ms. The demo test shell is now
+  off by default (`-test-shell` turns it on).
+- What Claude checked: `go test -race ./...` passes, including self-knockout from both seats, a bounce
+  and an `end` in the same tick (bounce first), invalid restarts ignored, and a double-clicked restart
+  starting one round. A scripted two-client run of the real binary: P1 fired, both got the same `end`
+  (P1 wins, tick 111), and the host's restart started round 2 with `delayMs: 100`.
+- Not yet done: no browser or second laptop yet. The 100/200 ms values are only labels until the P2
+  hold queue lands in Chunk 3.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -82,3 +96,9 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 - ~~Simultaneous hits~~: decided Dec 1. Same tick → draw (see the entry above).
 - **Gameplay constants** (speeds, cooldown, radii): proposed in `docs/PROTOCOL.md`; tune on both laptops.
 - **Trial count per delay:** choose after the pilot (implementation plan §7).
+- **Firing point-blank into a wall** (raised by Henry and Claude, Dec 1): the shell spawns clamped inside
+  the arena, which overlaps the shooter's own tank. It bounces at once and, by the plan's rules (the
+  shooter is a valid target after the first bounce), knocks out the shooter in the same tick. Keep
+  that, or refuse to fire when the barrel is past the wall?
+- **Tanks overlapping each other:** the plan doesn't say whether tanks block each other. Currently
+  they can drive through each other.

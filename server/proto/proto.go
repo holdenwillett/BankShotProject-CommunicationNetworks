@@ -126,6 +126,26 @@ type Bounce struct {
 	VY       float64 `json:"vy"`
 }
 
+// End finishes a round. Winner, Shooter and Eliminated are null for a draw
+// (both tanks hit in the same tick).
+type End struct {
+	Type string `json:"type"`
+	Common
+	Winner     *string `json:"winner"`
+	Shooter    *string `json:"shooter"`
+	Eliminated *string `json:"eliminated"`
+	Tanks      []Tank  `json:"tanks"`
+	Shells     []Shell `json:"shells"`
+}
+
+// Opt returns nil for "" (sent as JSON null) and a pointer to s otherwise.
+func Opt(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 // Inbound is any browser → server message. Fields a type does not use are zero.
 type Inbound struct {
 	Type     string `json:"type"`

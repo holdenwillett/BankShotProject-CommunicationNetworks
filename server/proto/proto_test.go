@@ -34,6 +34,14 @@ func TestOutboundJSONMatchesClient(t *testing.T) {
 			Shells: []Shell{{ID: 3, X: 1.5, Y: 2.25, VX: -320, VY: 0, Owner: "P2"}}},
 			`{"type":"state","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,"tanks":[],` +
 				`"shells":[{"id":3,"x":1.5,"y":2.25,"vx":-320,"vy":0,"owner":"P2"}]}`},
+		{"end with a winner", End{Type: TypeEnd, Common: common, Winner: Opt("P2"), Shooter: Opt("P1"), Eliminated: Opt("P1"),
+			Tanks: []Tank{{ID: "P1", X: 77, Y: 270, Heading: 3.142, Alive: false}}, Shells: []Shell{}},
+			`{"type":"end","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
+				`"winner":"P2","shooter":"P1","eliminated":"P1",` +
+				`"tanks":[{"id":"P1","x":77,"y":270,"heading":3.142,"alive":false}],"shells":[]}`},
+		{"end in a draw sends nulls", End{Type: TypeEnd, Common: common, Tanks: []Tank{}, Shells: []Shell{}},
+			`{"type":"end","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
+				`"winner":null,"shooter":null,"eliminated":null,"tanks":[],"shells":[]}`},
 		{"bounce", Bounce{Type: TypeBounce, Common: common, BounceID: 7, ShellID: 3, X: 955, Y: 100.5, VX: -320, VY: 12},
 			`{"type":"bounce","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
 				`"bounceId":7,"shellId":3,"x":955,"y":100.5,"vx":-320,"vy":12}`},
@@ -74,6 +82,15 @@ func TestInboundDecodesClientMessages(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestOpt(t *testing.T) {
+	if Opt("") != nil {
+		t.Error(`Opt("") != nil`)
+	}
+	if p := Opt("P1"); p == nil || *p != "P1" {
+		t.Errorf(`Opt("P1") = %v`, p)
 	}
 }
 

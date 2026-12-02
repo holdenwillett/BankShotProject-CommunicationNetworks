@@ -7,6 +7,7 @@ package room
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"bankshot/server/game"
@@ -41,6 +42,9 @@ type Config struct {
 var seatIDs = [2]string{"P1", "P2"}
 
 const roomFullMessage = "The room is full: two players are already playing."
+
+// AllowedDelays are the P2 hold settings the host may choose, in ms.
+var AllowedDelays = []int{0, 100, 200}
 
 // Room is the room state. Use New.
 type Room struct {
@@ -171,32 +175,87 @@ func (r *Room) Handle(c Client, data []byte, at time.Duration) {
 			r.cfg.Logf("%s bounceDrawn %+v ignored (unknown or duplicate)", id, k)
 		}
 	case proto.TypeFire:
-		if r.phase == proto.RoomPlaying && in.RoundID == r.roundID {
+		if r.inCurrentRound(in) {
 			r.world.Fire(id)
 		}
-	case proto.TypeInput, proto.TypeSetDelay, proto.TypeRestart:
-		// Chunk 2/3: movement, delay selection and rematches.
+	case proto.TypeInput:
+		if r.inCurrentRound(in) {
+			r.world.SetInput(id, in.Drive, in.Turn)
+		}
+	case proto.TypeRestart:
+		r.restart(i, in)
+	case proto.TypeSetDelay:
+		// Chunk 3: delay selection while waiting or finished.
 	default:
 		r.cfg.Logf("%s sent unknown message type %q", id, in.Type)
 	}
 }
 
+// inCurrentRound reports whether a gameplay input belongs to the live round.
+// Inputs for an older round, or after the round ended, are ignored.
+func (r *Room) inCurrentRound(in proto.Inbound) bool {
+	return r.phase == proto.RoomPlaying && in.RoundID == r.roundID
+}
+
+// restart starts the next round when the host asks for it after the current
+// round finished. Anything else (guest, wrong round, a second click, a delay
+// that is not offered, a missing opponent) is ignored.
+func (r *Room) restart(seat int, in proto.Inbound) {
+	var why string
+	switch {
+	case seat != 0:
+		why = "only the host can restart"
+	case r.phase != proto.RoomFinished:
+		why = "round is not finished"
+	case in.RoundID != r.roundID:
+		why = "not the round that just finished"
+	case !slices.Contains(AllowedDelays, in.DelayMs):
+		why = "delay not offered"
+	case r.seats[1] == nil:
+		why = "no opponent"
+	default:
+		r.nextDelay = in.DelayMs
+		r.startRound()
+		return
+	}
+	r.cfg.Logf("run %s: restart %+v from %s ignored: %s", r.runID, in, seatIDs[seat], why)
+}
+
 // Tick advances the simulation one step and sends the resulting messages.
-// Bounces are sent from the tick that detects them, never held for a snapshot.
+// Bounces are sent from the tick that detects them, never held for a
+// snapshot, and an end follows the bounces of its own tick.
 func (r *Room) Tick() {
 	if r.phase != proto.RoomPlaying {
 		return
 	}
 	r.tick++
-	for _, b := range r.world.Step(r.dt) {
+	ev := r.world.Step(r.dt)
+	for _, b := range ev.Bounces {
 		r.bounceID++
 		r.log.Open(measure.Key{RunID: r.runID, RoundID: r.roundID, BounceID: r.bounceID}, r.activeDelay)
 		r.broadcast(proto.Bounce{Type: proto.TypeBounce, Common: r.common(), BounceID: r.bounceID,
 			ShellID: b.ShellID, X: proto.R2(b.X), Y: proto.R2(b.Y), VX: proto.R2(b.VX), VY: proto.R2(b.VY)})
 	}
+	if ev.Result != nil {
+		r.endRound(*ev.Result)
+		return
+	}
 	if r.tick%int64(r.cfg.SnapshotEvery) == 0 {
 		r.broadcast(proto.State{Type: proto.TypeState, Common: r.common(), Tanks: r.tanks(), Shells: r.shells()})
 	}
+}
+
+// endRound freezes the scene and tells both players the result.
+func (r *Room) endRound(res game.Result) {
+	r.phase = proto.RoomFinished
+	r.broadcast(proto.End{Type: proto.TypeEnd, Common: r.common(),
+		Winner: proto.Opt(res.Winner), Shooter: proto.Opt(res.Shooter), Eliminated: proto.Opt(res.Eliminated),
+		Tanks: r.tanks(), Shells: r.shells()})
+	if res.Winner == "" {
+		r.cfg.Logf("run %s: round %d ended in a draw", r.runID, r.roundID)
+		return
+	}
+	r.cfg.Logf("run %s: round %d won by %s (%s hit by %s)", r.runID, r.roundID, res.Winner, res.Eliminated, res.Shooter)
 }
 
 // Shutdown finalizes every pending log row.

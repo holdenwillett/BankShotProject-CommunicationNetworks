@@ -42,7 +42,8 @@ func main() {
 	logDir := flag.String("logdir", "logs", "directory for <runId>.csv timing logs")
 	publicDir := flag.String("public", "", "serve the browser client from this directory instead of the "+
 		"copy built into the binary (use ./public while editing the client)")
-	testShell := flag.Bool("test-shell", true, "place one demo shell at round start so a bounce happens without firing")
+	testShell := flag.Bool("test-shell", false, "place one demo shell (owned by P1) at round start so a bounce "+
+		"happens without firing; it can hit a tank like any other shell")
 	flag.Parse()
 
 	log.SetPrefix("[bankshot] ")
