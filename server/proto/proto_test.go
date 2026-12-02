@@ -1,0 +1,98 @@
+package proto
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// The expected strings use the exact field names public/client.js reads
+// (msg.playerId, msg.nextDelay, msg.arena.tankRadius, ...). A rename on either
+// side must fail here, not silently drop messages (Process Log A13).
+func TestOutboundJSONMatchesClient(t *testing.T) {
+	common := Common{RunID: "run-a", RoundID: 2, Seq: 9, Tick: 42, DelayMs: 100}
+	tests := []struct {
+		name string
+		msg  any
+		want string
+	}{
+		{"welcome", Welcome{Type: TypeWelcome, PlayerID: "P1", Host: true, RunID: "run-a", Room: RoomWaiting, NextDelay: 0},
+			`{"type":"welcome","playerId":"P1","host":true,"runId":"run-a","room":"waiting","nextDelay":0}`},
+		{"lobby with message", Lobby{Type: TypeLobby, Room: RoomWaiting, NextDelay: 200, PlayerID: "P1", Host: true, RunID: "run-b", Message: "Opponent left."},
+			`{"type":"lobby","room":"waiting","nextDelay":200,"playerId":"P1","host":true,"runId":"run-b","message":"Opponent left."}`},
+		{"lobby guest without message", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P2", Host: false, RunID: "run-a"},
+			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P2","host":false,"runId":"run-a"}`},
+		{"full", Notice{Type: TypeFull, Message: "Room is full."},
+			`{"type":"full","message":"Room is full."}`},
+		{"start", Start{Type: TypeStart, Common: common,
+			Arena:  Arena{Width: 960, Height: 540, TankRadius: 18, ShellRadius: 5},
+			Tanks:  []Tank{{ID: "P1", X: 160, Y: 270, Heading: 0, Alive: true}},
+			Shells: []Shell{}},
+			`{"type":"start","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
+				`"arena":{"width":960,"height":540,"tankRadius":18,"shellRadius":5},` +
+				`"tanks":[{"id":"P1","x":160,"y":270,"heading":0,"alive":true}],"shells":[]}`},
+		{"state", State{Type: TypeState, Common: common, Tanks: []Tank{},
+			Shells: []Shell{{ID: 3, X: 1.5, Y: 2.25, VX: -320, VY: 0, Owner: "P2"}}},
+			`{"type":"state","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,"tanks":[],` +
+				`"shells":[{"id":3,"x":1.5,"y":2.25,"vx":-320,"vy":0,"owner":"P2"}]}`},
+		{"bounce", Bounce{Type: TypeBounce, Common: common, BounceID: 7, ShellID: 3, X: 955, Y: 100.5, VX: -320, VY: 12},
+			`{"type":"bounce","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
+				`"bounceId":7,"shellId":3,"x":955,"y":100.5,"vx":-320,"vy":12}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := json.Marshal(tt.msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(b) != tt.want {
+				t.Errorf("got  %s\nwant %s", b, tt.want)
+			}
+		})
+	}
+}
+
+// Inputs are written exactly as public/client.js sends them.
+func TestInboundDecodesClientMessages(t *testing.T) {
+	tests := []struct {
+		in   string
+		want Inbound
+	}{
+		{`{"type":"input","roundId":3,"drive":-1,"turn":1}`, Inbound{Type: TypeInput, RoundID: 3, Drive: -1, Turn: 1}},
+		{`{"type":"fire","roundId":3}`, Inbound{Type: TypeFire, RoundID: 3}},
+		{`{"type":"setDelay","delayMs":200}`, Inbound{Type: TypeSetDelay, DelayMs: 200}},
+		{`{"type":"restart","roundId":3,"delayMs":100}`, Inbound{Type: TypeRestart, RoundID: 3, DelayMs: 100}},
+		{`{"type":"bounceDrawn","runId":"run-a","roundId":3,"bounceId":12}`,
+			Inbound{Type: TypeBounceDrawn, RunID: "run-a", RoundID: 3, BounceID: 12}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want.Type, func(t *testing.T) {
+			var got Inbound
+			if err := json.Unmarshal([]byte(tt.in), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRounding(t *testing.T) {
+	tests := []struct {
+		name     string
+		fn       func(float64) float64
+		in, want float64
+	}{
+		{"R2 down", R2, 1.234, 1.23},
+		{"R2 up", R2, 1.235001, 1.24},
+		{"R2 negative", R2, -320.004, -320},
+		{"R3", R3, 3.14159, 3.142},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.fn(tt.in); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

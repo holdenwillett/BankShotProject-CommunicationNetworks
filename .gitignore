@@ -1,2 +1,7 @@
 node_modules/
 logs/
+/bankshot
+/bankshot.exe
+dist/
+*.pcap
+graphify-out/

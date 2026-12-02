@@ -1,0 +1,187 @@
+// Command bankshot is the Bankshot game server: it serves the browser client
+// in public/ and runs the authoritative game over a WebSocket on the same port.
+//
+//	go run .                      # laptop: http://<LAN-IP>:8080
+//	./bankshot -addr :8090        # homelab
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"bankshot/server/game"
+	"bankshot/server/measure"
+	"bankshot/server/room"
+	"bankshot/server/web"
+)
+
+//go:embed public
+var embedded embed.FS
+
+const (
+	tickRate      = 60 // simulation steps per second
+	snapshotEvery = 3  // 60 / 3 = 20 Hz state broadcasts
+)
+
+func main() {
+	addr := flag.String("addr", ":8080", "listen address (host:port); the homelab uses :8090")
+	logDir := flag.String("logdir", "logs", "directory for <runId>.csv timing logs")
+	publicDir := flag.String("public", "", "serve the browser client from this directory instead of the "+
+		"copy built into the binary (use ./public while editing the client)")
+	testShell := flag.Bool("test-shell", true, "place one demo shell at round start so a bounce happens without firing")
+	flag.Parse()
+
+	log.SetPrefix("[bankshot] ")
+	log.SetFlags(log.Ltime | log.Lmicroseconds)
+	if err := run(*addr, *logDir, *publicDir, *testShell); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(addr, logDir, publicDir string, testShell bool) error {
+	start := time.Now() // time.Since reads Go's monotonic clock
+	clock := func() time.Duration { return time.Since(start) }
+
+	static, err := staticFS(publicDir)
+	if err != nil {
+		return err
+	}
+	csvw, err := measure.NewCSVWriter(logDir)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg := room.Config{
+		Game:          game.DefaultConfig(),
+		TickRate:      tickRate,
+		SnapshotEvery: snapshotEvery,
+		NewRunID:      newRunID,
+		Logf:          log.Printf,
+	}
+	if testShell {
+		// Same opening shot as the offline fixture: a slight angle so the
+		// reflection passes clear of both tanks.
+		a := -0.35
+		cfg.TestShell = &room.TestShell{X: 200, Y: 270, VX: math.Cos(a) * cfg.Game.ShellSpeed, VY: math.Sin(a) * cfg.Game.ShellSpeed}
+	}
+	rm := room.New(cfg, measure.NewLog(csvw))
+	hub := room.NewHub(rm, time.Second/tickRate)
+	hubDone := make(chan struct{})
+	go func() { hub.Run(ctx); close(hubDone) }()
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		stop()
+		<-hubDone
+		csvw.Close()
+		return fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	srv := &http.Server{Handler: web.NewHandler(ctx, hub, static, clock, log.Printf)}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+
+	log.Printf("timing logs in %s", logDir)
+	for _, u := range joinURLs(ln.Addr().(*net.TCPAddr), localIPs()) {
+		log.Printf("join at %s", u)
+	}
+	log.Printf("Ctrl-C to stop")
+
+	select {
+	case <-ctx.Done():
+		log.Printf("shutting down")
+	case err = <-serveErr:
+		stop()
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	srv.Shutdown(shutCtx)
+	<-hubDone // pending rows finalized
+	if cerr := csvw.Close(); cerr != nil {
+		err = errors.Join(err, cerr)
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
+}
+
+func staticFS(dir string) (fs.FS, error) {
+	if dir != "" {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, fmt.Errorf("-public: %w", err)
+		}
+		return os.DirFS(dir), nil
+	}
+	return fs.Sub(embedded, "public")
+}
+
+// newRunID is sortable by start time and unique across quick restarts, e.g.
+// 20261201-213005-a1b2.
+func newRunID() string {
+	var b [2]byte
+	rand.Read(b[:])
+	return time.Now().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
+}
+
+// localIPs lists this machine's IPv4 addresses on interfaces that are up.
+func localIPs() []net.IP {
+	var ips []net.IP
+	ifaces, _ := net.Interfaces()
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+				ips = append(ips, n.IP.To4())
+			}
+		}
+	}
+	return ips
+}
+
+var tailscaleNet = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// joinURLs is what the second laptop types. A wildcard listener lists every
+// non-loopback address, Tailscale ones labelled; otherwise just the bound one.
+func joinURLs(ln *net.TCPAddr, ips []net.IP) []string {
+	url := func(ip net.IP) string {
+		return fmt.Sprintf("http://%s", net.JoinHostPort(ip.String(), fmt.Sprint(ln.Port)))
+	}
+	if !ln.IP.IsUnspecified() {
+		return []string{url(ln.IP)}
+	}
+	var out []string
+	for _, ip := range ips {
+		switch {
+		case ip.IsLoopback():
+			continue
+		case tailscaleNet.Contains(ip):
+			out = append(out, url(ip)+"  (Tailscale: play only, not for measurements)")
+		default:
+			out = append(out, url(ip))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, url(net.IPv4(127, 0, 0, 1))+"  (no network address found)")
+	}
+	return out
+}

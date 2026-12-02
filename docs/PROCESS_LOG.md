@@ -43,6 +43,19 @@ _No team test results recorded yet._
   "Both tanks hit in the same tick." Henry still has to implement it in `server/game.js`.
 - Status: UNVERIFIED. It still needs a same-tick double hit staged on two laptops.
 
+### 2026-12-01: Go server, first milestone path built (build only, not a test result)
+- Built by: Henry with Claude
+- What was built: the server is now Go (Holden agreed to the switch from Node). `main.go` plus
+  `server/game` (wall bounces, swept, corners), `server/room` (seats, round start, a demo test shell,
+  bounces sent from the tick that detects them, 20 Hz state), `server/web` (HTTP + WebSocket on one
+  port), `server/measure` (CSV rows). The name `server/game.js` in the entry above is now `server/game`.
+- What Claude checked: `go test -race ./...` passes (wall, corner, flush-fire and expiry cases;
+  JSON field names against `client.js`; a two-client WebSocket round trip). A smoke run of the real
+  binary on one machine with two scripted clients wrote
+  `…,1,1,0,3084.284,3084.627,0.343,complete`.
+- Not yet done: no browser, no second laptop, no homelab run. Hits, driving, restart and the P2 delay
+  are later chunks. Every assumption is still UNVERIFIED.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -52,11 +65,11 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 |---|---|---|---|---|
 | A1 | `bounceDrawn` sent after the canvas draw calls return happens at about the same time the cue is visible. | Draw calls return before the compositor puts pixels on the panel, usually 1–3 refresh intervals later (≈17–50 ms at 60 Hz), and that lag can differ by laptop. If it differs, the ACK gap and the video gap disagree by a constant. | At 0 ms, compare the median ACK gap with the median video gap over the same bounces. They should agree within about one camera frame. | UNVERIFIED |
 | A2 | Both browsers draw at a steady ~60 Hz while the tab is in front. | A cue waits for the next animation frame. A throttled tab (battery saver, hidden, minimized, other window focused) can wait hundreds of ms or never confirm. In Claude's in-app preview pane, frames ran at about 6 Hz and receive→send was 400–800 ms. That was not a team test, but it shows how large this effect can get. | Open both laptops with `?debug`. Read "frame … ms" and "long frames" during the pilot. Note each display's refresh rate (60/120/144 Hz) and whether it's plugged in. | UNVERIFIED |
-| A3 | The 0 ms baseline is **not** zero, and that's expected. | P1's browser runs on the host (loopback), but P2's bounce and confirmation both cross Wi-Fi. Expect a small positive gap at 0 ms with occasional spikes. | Run the 0 ms set first. Report its median and range, and subtract it from the 100 and 200 ms medians. | UNVERIFIED |
+| A3 | The 0 ms baseline is **not** zero, and that's expected. | Laptop mode: P1's browser runs on the host (loopback), but P2's bounce and confirmation both cross Wi-Fi. Homelab mode: both players cross the network, so the baseline should be closer to zero but still not exactly zero (two different laptops and paths). The homelab is on Wi-Fi as of Dec 1 (Ethernet to check). Expect a small positive gap at 0 ms with occasional spikes. | Run the 0 ms set first. Report its median and range, and subtract it from the 100 and 200 ms medians. | UNVERIFIED |
 | A4 | The hold applies once, only to server→P2 messages. Input and `bounceDrawn` are not held. | If the return path were also held, the gap would approach 2× the setting (≈400 ms at 200). | At 200 ms, (median gap) − (0 ms median) should be close to 200, not 400. In Wireshark, P2's `bounceDrawn` should follow P2's `bounce` within a frame or two. | UNVERIFIED |
 | A5 | The P2 queue releases each message close to its due time. | If the queue is drained on the 60 Hz tick, delivery can be up to 16.7 ms late (100 → 100–117 ms). Timers can also fire late when the event loop is busy. | Run the plan's debug acceptance check (log enqueue and send times) and report the distribution of actual hold, not just the setting. Ask Henry whether the queue drains on a timer or on the tick. | UNVERIFIED |
 | A6 | `bounce` is sent the moment the simulation detects contact, not held for the next 20 Hz snapshot. | Batching with snapshots adds 0–50 ms to both players. It mostly cancels in the gap but blurs the video. | In the capture, bounce frames should appear between state frames. In the CSV, bounce ticks should not all be multiples of 3. | UNVERIFIED |
-| A7 | Small WebSocket frames leave immediately (no Nagle coalescing). | Coalescing would add irregular delays to tiny frames like `bounceDrawn`. We believe Node's `ws` disables Nagle by default, but haven't confirmed that for our setup. | In Wireshark, each `bounce` and `bounceDrawn` should be its own TCP segment, with no regular ~40 ms or ~200 ms stalls. | UNVERIFIED |
+| A7 | Small WebSocket frames leave immediately (no Nagle coalescing). | Coalescing would add irregular delays to tiny frames like `bounceDrawn`. Go enables `TCP_NODELAY` on TCP connections by default, but we haven't confirmed that for our setup. | In Wireshark, each `bounce` and `bounceDrawn` should be its own TCP segment, with no regular ~40 ms or ~200 ms stalls. | UNVERIFIED |
 | A8 | The phone video can resolve the delay. | At 30 fps each "first visible frame" is quantized to 33 ms, a third of the 100 ms effect. Phones often record variable frame rate. | Check the clip's real frame rate in the file metadata. Prefer 120/240 fps slow-motion if the label stays readable. Use frame timestamps when the rate is variable. | UNVERIFIED |
 | A9 | The "Bounce #N" label is readable in one phone shot of both screens, and the first frame showing it is identifiable. | If the label can't be read, the event can't be matched across log, video and capture. | Record the plan's pilot clip and play it back frame by frame before collecting the full set. | UNVERIFIED |
 | A10 | The host laptop keeps up while running the server, P1's browser and Wireshark. | Slow P1 frames would make P1 confirm late and push the gap negative. | Watch the `?debug` long-frame count on the host during a capture. | UNVERIFIED |

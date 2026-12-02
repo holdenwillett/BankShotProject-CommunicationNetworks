@@ -1,0 +1,264 @@
+// Package room owns seats, rounds and the simulation for one Bankshot room.
+//
+// Room is plain synchronous logic: every method must be called from a single
+// goroutine (Hub provides it). That makes the room deterministic to test and
+// means game state needs no locks.
+package room
+
+import (
+	"encoding/json"
+	"time"
+
+	"bankshot/server/game"
+	"bankshot/server/measure"
+	"bankshot/server/proto"
+)
+
+// Client is one browser connection. Send must not block; Close closes the
+// connection after already-queued messages are written.
+type Client interface {
+	Send(msg []byte)
+	Close()
+}
+
+// TestShell is a shell placed at round start so a bounce happens without
+// anyone firing (first milestone).
+type TestShell struct {
+	X, Y, VX, VY float64
+}
+
+// Config configures a Room.
+type Config struct {
+	Game          game.Config
+	TickRate      int        // simulation steps per second
+	SnapshotEvery int        // ticks between state broadcasts
+	TestShell     *TestShell // nil: none
+	NewRunID      func() string
+	Logf          func(format string, args ...any)
+}
+
+// Seat IDs. Index 0 of Room.seats is always P1, the host.
+var seatIDs = [2]string{"P1", "P2"}
+
+const roomFullMessage = "The room is full: two players are already playing."
+
+// Room is the room state. Use New.
+type Room struct {
+	cfg Config
+	log *measure.Log
+	dt  float64
+
+	seats [2]Client // [0] = P1 (host), [1] = P2
+
+	// Per run (one pairing). Everything below resets when the pairing changes.
+	runID    string
+	roundID  int
+	seq      int64
+	bounceID int
+
+	// Per round.
+	phase       string // proto.RoomWaiting / RoomPlaying / RoomFinished
+	nextDelay   int    // host's selection for the next round
+	activeDelay int    // latched at round start
+	tick        int64
+	world       *game.World
+}
+
+// New returns an empty room in the waiting state.
+func New(cfg Config, log *measure.Log) *Room {
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate)}
+	r.newRun()
+	return r
+}
+
+// RunID is the current pairing's run ID.
+func (r *Room) RunID() string { return r.runID }
+
+// newRun starts a fresh pairing: new run ID and every per-run counter reset,
+// so nothing from the previous pairing can match the new one.
+func (r *Room) newRun() {
+	r.runID = r.cfg.NewRunID()
+	r.roundID = 0
+	r.seq = 0
+	r.bounceID = 0
+	r.phase = proto.RoomWaiting
+	r.world = nil
+	r.tick = 0
+	r.cfg.Logf("run %s: waiting for players", r.runID)
+}
+
+// seatOf returns c's seat index, or -1 if c is not seated.
+func (r *Room) seatOf(c Client) int {
+	for i, s := range r.seats {
+		if s != nil && s == c {
+			return i
+		}
+	}
+	return -1
+}
+
+// freeSeat returns the lowest empty seat index, or -1 when the room is full.
+func (r *Room) freeSeat() int {
+	for i, s := range r.seats {
+		if s == nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// Join seats c (P1 if free, else P2) or rejects it when the room is full.
+func (r *Room) Join(c Client) {
+	i := r.freeSeat()
+	if i < 0 {
+		c.Send(mustJSON(proto.Notice{Type: proto.TypeFull, Message: roomFullMessage}))
+		c.Close()
+		r.cfg.Logf("rejected a third client: room full")
+		return
+	}
+	r.seats[i] = c
+	id := seatIDs[i]
+	c.Send(mustJSON(proto.Welcome{Type: proto.TypeWelcome, PlayerID: id, Host: i == 0,
+		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay}))
+	r.cfg.Logf("run %s: %s joined", r.runID, id)
+	if r.seats[0] != nil && r.seats[1] != nil {
+		r.startRound()
+	}
+}
+
+// Leave removes c. If it was seated, the round is cancelled, pending log rows
+// are finalized, the survivor becomes P1/host and a new run starts.
+func (r *Room) Leave(c Client) {
+	i := r.seatOf(c)
+	if i < 0 {
+		return // e.g. a client rejected as "full"
+	}
+	r.cfg.Logf("run %s: %s left; pairing ended", r.runID, seatIDs[i])
+	r.seats[i] = nil
+	r.log.FinalizeRun(r.runID)
+
+	// The survivor (if any) always becomes P1, the host.
+	if r.seats[0] == nil {
+		r.seats[0], r.seats[1] = r.seats[1], nil
+	}
+	r.newRun()
+	if s := r.seats[0]; s != nil {
+		s.Send(mustJSON(proto.Lobby{Type: proto.TypeLobby, Room: r.phase, NextDelay: r.nextDelay,
+			PlayerID: seatIDs[0], Host: true, RunID: r.runID,
+			Message: "Your opponent left. You are now Blue P1 (host). Waiting for a new opponent."}))
+	}
+}
+
+// Handle processes one browser message that arrived at time at (server clock).
+func (r *Room) Handle(c Client, data []byte, at time.Duration) {
+	i := r.seatOf(c)
+	if i < 0 {
+		return
+	}
+	id := seatIDs[i]
+	var in proto.Inbound
+	if err := json.Unmarshal(data, &in); err != nil {
+		r.cfg.Logf("%s sent invalid JSON: %v", id, err)
+		return
+	}
+	switch in.Type {
+	case proto.TypeBounceDrawn:
+		k := measure.Key{RunID: in.RunID, RoundID: in.RoundID, BounceID: in.BounceID}
+		if !r.log.Ack(k, id, at) {
+			r.cfg.Logf("%s bounceDrawn %+v ignored (unknown or duplicate)", id, k)
+		}
+	case proto.TypeFire:
+		if r.phase == proto.RoomPlaying && in.RoundID == r.roundID {
+			r.world.Fire(id)
+		}
+	case proto.TypeInput, proto.TypeSetDelay, proto.TypeRestart:
+		// Chunk 2/3: movement, delay selection and rematches.
+	default:
+		r.cfg.Logf("%s sent unknown message type %q", id, in.Type)
+	}
+}
+
+// Tick advances the simulation one step and sends the resulting messages.
+// Bounces are sent from the tick that detects them, never held for a snapshot.
+func (r *Room) Tick() {
+	if r.phase != proto.RoomPlaying {
+		return
+	}
+	r.tick++
+	for _, b := range r.world.Step(r.dt) {
+		r.bounceID++
+		r.log.Open(measure.Key{RunID: r.runID, RoundID: r.roundID, BounceID: r.bounceID}, r.activeDelay)
+		r.broadcast(proto.Bounce{Type: proto.TypeBounce, Common: r.common(), BounceID: r.bounceID,
+			ShellID: b.ShellID, X: proto.R2(b.X), Y: proto.R2(b.Y), VX: proto.R2(b.VX), VY: proto.R2(b.VY)})
+	}
+	if r.tick%int64(r.cfg.SnapshotEvery) == 0 {
+		r.broadcast(proto.State{Type: proto.TypeState, Common: r.common(), Tanks: r.tanks(), Shells: r.shells()})
+	}
+}
+
+// Shutdown finalizes every pending log row.
+func (r *Room) Shutdown() { r.log.FinalizeAll() }
+
+func (r *Room) startRound() {
+	r.roundID++
+	r.activeDelay = r.nextDelay
+	r.phase = proto.RoomPlaying
+	r.tick = 0
+	r.world = game.NewWorld(r.cfg.Game)
+	if ts := r.cfg.TestShell; ts != nil {
+		r.world.AddShell(seatIDs[0], ts.X, ts.Y, ts.VX, ts.VY)
+	}
+	g := r.cfg.Game
+	r.broadcast(proto.Start{Type: proto.TypeStart, Common: r.common(),
+		Arena:  proto.Arena{Width: g.Width, Height: g.Height, TankRadius: g.TankRadius, ShellRadius: g.ShellRadius},
+		Tanks:  r.tanks(),
+		Shells: r.shells()})
+	r.cfg.Logf("run %s: round %d started, P2 delay %d ms", r.runID, r.roundID, r.activeDelay)
+}
+
+// common stamps the next sequence number. Call it once per gameplay message.
+func (r *Room) common() proto.Common {
+	r.seq++
+	return proto.Common{RunID: r.runID, RoundID: r.roundID, Seq: r.seq, Tick: r.tick, DelayMs: r.activeDelay}
+}
+
+// broadcast serializes msg once, at creation, and sends the same bytes to both
+// players, so a held copy can never change when the world moves on.
+func (r *Room) broadcast(msg any) {
+	b := mustJSON(msg)
+	for _, s := range r.seats {
+		if s != nil {
+			s.Send(b)
+		}
+	}
+}
+
+func (r *Room) tanks() []proto.Tank {
+	out := make([]proto.Tank, 0, len(r.world.Tanks))
+	for _, t := range r.world.Tanks {
+		out = append(out, proto.Tank{ID: t.ID, X: proto.R2(t.X), Y: proto.R2(t.Y),
+			Heading: proto.R3(t.Heading), Alive: t.Alive})
+	}
+	return out
+}
+
+func (r *Room) shells() []proto.Shell {
+	out := make([]proto.Shell, 0, len(r.world.Shells))
+	for _, s := range r.world.Shells {
+		out = append(out, proto.Shell{ID: s.ID, X: proto.R2(s.X), Y: proto.R2(s.Y),
+			VX: proto.R2(s.VX), VY: proto.R2(s.VY), Owner: s.Owner})
+	}
+	return out
+}
+
+// mustJSON marshals server-built messages, which cannot fail to encode.
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}

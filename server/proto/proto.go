@@ -1,0 +1,144 @@
+// Package proto defines the JSON messages in docs/PROTOCOL.md. Field tags here
+// must match what public/client.js reads; proto_test.go pins them.
+package proto
+
+import "math"
+
+// Room status values.
+const (
+	RoomWaiting  = "waiting"
+	RoomPlaying  = "playing"
+	RoomFinished = "finished"
+)
+
+// Server → browser message types.
+const (
+	TypeWelcome = "welcome"
+	TypeLobby   = "lobby"
+	TypeFull    = "full"
+	TypeError   = "error"
+	TypeStart   = "start"
+	TypeState   = "state"
+	TypeBounce  = "bounce"
+	TypeEnd     = "end"
+)
+
+// Browser → server message types.
+const (
+	TypeInput       = "input"
+	TypeFire        = "fire"
+	TypeSetDelay    = "setDelay"
+	TypeRestart     = "restart"
+	TypeBounceDrawn = "bounceDrawn"
+)
+
+// Arena is sent in start.
+type Arena struct {
+	Width       float64 `json:"width"`
+	Height      float64 `json:"height"`
+	TankRadius  float64 `json:"tankRadius"`
+	ShellRadius float64 `json:"shellRadius"`
+}
+
+// Tank is a tank pose.
+type Tank struct {
+	ID      string  `json:"id"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	Heading float64 `json:"heading"`
+	Alive   bool    `json:"alive"`
+}
+
+// Shell is a live shell.
+type Shell struct {
+	ID    int     `json:"id"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	VX    float64 `json:"vx"`
+	VY    float64 `json:"vy"`
+	Owner string  `json:"owner"`
+}
+
+// Welcome is the first message to a seated browser.
+type Welcome struct {
+	Type      string `json:"type"`
+	PlayerID  string `json:"playerId"`
+	Host      bool   `json:"host"`
+	RunID     string `json:"runId"`
+	Room      string `json:"room"`
+	NextDelay int    `json:"nextDelay"`
+}
+
+// Lobby updates lobby state, echoes setDelay, and announces host promotion.
+// The server always fills the seat fields so the client never keeps a stale one.
+type Lobby struct {
+	Type      string `json:"type"`
+	Room      string `json:"room"`
+	NextDelay int    `json:"nextDelay"`
+	PlayerID  string `json:"playerId"`
+	Host      bool   `json:"host"`
+	RunID     string `json:"runId"`
+	Message   string `json:"message,omitempty"`
+}
+
+// Notice is a full or error message.
+type Notice struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// Common is the header every gameplay message carries.
+type Common struct {
+	RunID   string `json:"runId"`
+	RoundID int    `json:"roundId"`
+	Seq     int64  `json:"seq"`
+	Tick    int64  `json:"tick"`
+	DelayMs int    `json:"delayMs"`
+}
+
+// Start begins a round.
+type Start struct {
+	Type string `json:"type"`
+	Common
+	Arena  Arena   `json:"arena"`
+	Tanks  []Tank  `json:"tanks"`
+	Shells []Shell `json:"shells"`
+}
+
+// State is a periodic snapshot.
+type State struct {
+	Type string `json:"type"`
+	Common
+	Tanks  []Tank  `json:"tanks"`
+	Shells []Shell `json:"shells"`
+}
+
+// Bounce is one wall contact. X, Y is the shell center at contact; VX, VY is
+// the outgoing velocity.
+type Bounce struct {
+	Type string `json:"type"`
+	Common
+	BounceID int     `json:"bounceId"`
+	ShellID  int     `json:"shellId"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	VX       float64 `json:"vx"`
+	VY       float64 `json:"vy"`
+}
+
+// Inbound is any browser → server message. Fields a type does not use are zero.
+type Inbound struct {
+	Type     string `json:"type"`
+	RoundID  int    `json:"roundId"`
+	Drive    int    `json:"drive"`
+	Turn     int    `json:"turn"`
+	DelayMs  int    `json:"delayMs"`
+	RunID    string `json:"runId"`
+	BounceID int    `json:"bounceId"`
+}
+
+// R2 rounds to 2 decimals so captured frames stay short and readable.
+func R2(v float64) float64 { return math.Round(v*100) / 100 }
+
+// R3 rounds to 3 decimals (headings).
+func R3(v float64) float64 { return math.Round(v*1000) / 1000 }

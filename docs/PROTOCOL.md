@@ -1,6 +1,6 @@
 # Bankshot browser/server message contract
 
-**Status: PROPOSAL from Holden's side, Dec 1. Henry needs to review it before either half depends on it.**
+**Status: PROPOSAL from Holden's side, Dec 1. Henry's Go server (Chunk 1, Dec 1) implements the field names below; `server/proto/proto_test.go` pins them. Still to review on two laptops.**
 Field names below are what `public/client.js` currently sends and expects. If Henry's server uses
 different names, change this file first, then both halves.
 
@@ -24,7 +24,7 @@ All messages are JSON text frames on one WebSocket per browser, opened at
 |---|---|---|
 | `welcome` | `playerId`, `host` (bool), `runId`, `room` (`waiting`/`playing`/`finished`), `nextDelay` | Sets seat and host flag. A new `runId` clears all old round state, cues and confirmations. |
 | `lobby` | `room`, `nextDelay`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay` and to announce host promotion. |
-| `full` | `message` | Shows the message; the client does not take a seat. |
+| `full` | `message` | Shows the message; the client does not take a seat. The server then closes that connection normally. |
 | `error` | `message` | Shows the message. |
 | `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `tanks`, `shells` | Begins a round. Clears the winner and held-input state. Re-sends any keys still held. |
 | `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells` | Replaces tank and shell positions. No interpolation or prediction. |
@@ -32,6 +32,16 @@ All messages are JSON text frames on one WebSocket per browser, opened at
 | `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result. Undrawn cues are still drawn and confirmed. |
 
 Tank: `{ id, x, y, heading, alive }`. Shell: `{ id, x, y, vx, vy, owner }`.
+
+**Ordering for P2 (agreed Dec 1).** The P2 delay holds `start`, `state`, `bounce` and `end`. P2's
+`lobby` messages go through the same first-in, first-out queue with no extra hold, so a `lobby` can
+never overtake an earlier held `end`. `welcome` and `full` are sent at once. Nothing from the browser
+is held.
+
+**Seats and runs.** The first browser is P1 (host), the second P2. When either leaves, the round is
+cancelled and the survivor becomes P1/host. It gets a `lobby` with a **new `runId`** before any
+replacement joins. `roundId`, `seq` and `bounceId` restart for the new run, and the client's reset on a
+new `runId` keeps old rounds from looking stale.
 
 ## Browser → server
 
@@ -59,4 +69,4 @@ arrival time (see the implementation plan, §5).
 | shell lifetime | 4 s | |
 | fire cooldown | 400 ms | |
 | spawns | P1 (160, 270) heading 0; P2 (800, 270) heading π | |
-| simultaneous hits | **Decided by Holden, Dec 1:** if both tanks are hit in the same server tick, the round is a draw (`winner: null`, `shooter: null`, `eliminated: null`, both tanks `alive: false`). Hits in different ticks: the earlier one wins as usual. | client renders "Draw"; server side (`server/game.js`) is Henry's to implement |
+| simultaneous hits | **Decided by Holden, Dec 1:** if both tanks are hit in the same server tick, the round is a draw (`winner: null`, `shooter: null`, `eliminated: null`, both tanks `alive: false`). Hits in different ticks: the earlier one wins as usual. | client renders "Draw"; server side (`server/game`) is Henry's to implement |
