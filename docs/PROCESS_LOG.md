@@ -70,6 +70,20 @@ _No team test results recorded yet._
 - Not yet done: no browser or second laptop yet. The 100/200 ms values are only labels until the P2
   hold queue lands in Chunk 3.
 
+### 2026-12-01: Point-blank wall shots and tank collision decided (decision + build, not a test result)
+- Decided by: Henry
+- Point-blank: a tank that fires with its barrel against a wall is knocked out by its own shell
+  (it bounces at once, and the shooter is a valid target after the first bounce). Kept as built;
+  `server/game` tests pin it.
+- Collision: tanks cannot drive through each other. A tank whose move would overlap the other is
+  pushed back out to touching distance along the line between centers, so a head-on drive stops at
+  contact and an off-center one slides around. Tanks never push each other. Shell–tank hits are
+  unchanged.
+- What Claude checked: `go test -race ./...` passes, including head-on, both-driving, sliding,
+  reversing, turning in place, and the arena-edge and coincident-center guards, with no overlap
+  after any step.
+- Status: UNVERIFIED on two laptops. Holden should try how sliding around the other tank feels.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -96,9 +110,5 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 - ~~Simultaneous hits~~: decided Dec 1. Same tick → draw (see the entry above).
 - **Gameplay constants** (speeds, cooldown, radii): proposed in `docs/PROTOCOL.md`; tune on both laptops.
 - **Trial count per delay:** choose after the pilot (implementation plan §7).
-- **Firing point-blank into a wall** (raised by Henry and Claude, Dec 1): the shell spawns clamped inside
-  the arena, which overlaps the shooter's own tank. It bounces at once and, by the plan's rules (the
-  shooter is a valid target after the first bounce), knocks out the shooter in the same tick. Keep
-  that, or refuse to fire when the barrel is past the wall?
-- **Tanks overlapping each other:** the plan doesn't say whether tanks block each other. Currently
-  they can drive through each other.
+- ~~Firing point-blank into a wall~~: decided Dec 1 (Henry). The shooter is knocked out (see the entry above).
+- ~~Tanks overlapping each other~~: decided Dec 1 (Henry). Tanks block each other (see the entry above).

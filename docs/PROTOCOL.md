@@ -69,4 +69,6 @@ arrival time (see the implementation plan, §5).
 | shell lifetime | 4 s | |
 | fire cooldown | 400 ms | |
 | spawns | P1 (160, 270) heading 0; P2 (800, 270) heading π | |
+| tank collision | **Decided by Henry, Dec 1:** tanks block each other. A move that would overlap is pushed back out to touching distance (2 × tank radius); head-on stops, off-center slides. Tanks never push each other. | server-side only; the client just draws positions |
+| point-blank wall shot | **Decided by Henry, Dec 1:** firing with the barrel against a wall knocks out the shooter (the shell bounces at once and the shooter is a valid target after the first bounce). | `end` names the other player as winner, `shooter` = `eliminated` |
 | simultaneous hits | **Decided by Holden, Dec 1:** if both tanks are hit in the same server tick, the round is a draw (`winner: null`, `shooter: null`, `eliminated: null`, both tanks `alive: false`). Hits in different ticks: the earlier one wins as usual. | client renders "Draw"; server side (`server/game`) is Henry's to implement |

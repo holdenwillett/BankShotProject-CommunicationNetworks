@@ -204,7 +204,7 @@ func TestFireFlushAgainstWallSpawnsInsideAndBounces(t *testing.T) {
 	}
 	// The clamped shell starts inside its own tank. After the bounce the
 	// shooter is a valid target, so firing point-blank into a wall is an
-	// immediate self-knockout (plan §3 rules; gameplay call for Holden).
+	// immediate self-knockout (decided by Henry, Dec 1).
 	want := &Result{Winner: "P2", Shooter: "P1", Eliminated: "P1"}
 	if ev.Result == nil || *ev.Result != *want {
 		t.Fatalf("Result = %+v, want %+v", ev.Result, want)

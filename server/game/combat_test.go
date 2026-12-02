@@ -264,3 +264,114 @@ func TestHitsInDifferentTicksEarlierWinsAndWorldFreezes(t *testing.T) {
 		t.Error("Fire accepted after the round ended")
 	}
 }
+
+// Tanks block each other (Henry, Dec 1): centers never get closer than two
+// tank radii (36). Checked after every step, not just at the end.
+func TestTanksCannotDriveThroughEachOther(t *testing.T) {
+	const touch = 36.0
+	tests := []struct {
+		name             string
+		p1x, p1y, p1h    float64
+		p2x, p2y, p2h    float64
+		p1drive, p2drive int
+		steps            int
+		check            func(t *testing.T, p1, p2 *Tank)
+	}{
+		{
+			name: "head-on into a parked tank stops at contact",
+			p1x:  400, p1y: 270, p1h: 0, p2x: 440, p2y: 270, p2h: 0,
+			p1drive: 1, steps: 60,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if !near(p1.X, 404) || !near(p1.Y, 270) || p2.X != 440 || p2.Y != 270 {
+					t.Errorf("P1 (%.3f, %.3f), P2 (%.3f, %.3f); want P1 stopped at x=404 and P2 not pushed",
+						p1.X, p1.Y, p2.X, p2.Y)
+				}
+			},
+		},
+		{
+			name: "both driving at each other stop touching",
+			p1x:  400, p1y: 270, p1h: 0, p2x: 480, p2y: 270, p2h: math.Pi,
+			p1drive: 1, p2drive: 1, steps: 60,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if d := math.Hypot(p2.X-p1.X, p2.Y-p1.Y); !near(d, touch) {
+					t.Errorf("final distance %.6f, want touching (36)", d)
+				}
+			},
+		},
+		{
+			name: "an off-center hit slides around the other tank",
+			p1x:  400, p1y: 270, p1h: 0, p2x: 450, p2y: 280, p2h: 0,
+			p1drive: 1, steps: 120,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if p1.X <= 450 {
+					t.Errorf("P1 stuck at x=%.3f, want it to have slid past P2", p1.X)
+				}
+			},
+		},
+		{
+			name: "reversing into a tank is blocked too",
+			p1x:  500, p1y: 270, p1h: 0, p2x: 460, p2y: 270, p2h: 0,
+			p1drive: -1, steps: 30,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if !near(p1.X, 496) {
+					t.Errorf("P1 x = %.3f, want 496", p1.X)
+				}
+			},
+		},
+		{
+			name: "turning in place next to a tank is allowed",
+			p1x:  400, p1y: 270, p1h: 0, p2x: 436, p2y: 270, p2h: 0,
+			steps: 30,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if p1.X != 400 || p1.Y != 270 || near(p1.Heading, 0) {
+					t.Errorf("P1 = %+v, want it turned in place", *p1)
+				}
+			},
+		},
+		{
+			name: "a move landing exactly on the other center is refused",
+			// P2 sits exactly one tick's drive ahead of an overlapping P1, so
+			// the push-out direction is undefined.
+			p1x: 400, p1y: 270, p1h: 0, p2x: 400 + 140*dt, p2y: 270, p2h: 0,
+			p1drive: 1, steps: 1,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if p1.X != 400 || p1.Y != 270 {
+					t.Errorf("P1 = (%.3f, %.3f), want it to stay put", p1.X, p1.Y)
+				}
+			},
+		},
+		{
+			name: "pinned against a wall stays put rather than overlap or leave the arena",
+			// An overlap that can only resolve by leaving the arena (not
+			// reachable by driving, but the guard must hold).
+			p1x: 18, p1y: 270, p1h: 0, p2x: 40, p2y: 270, p2h: 0,
+			p1drive: 1, steps: 1,
+			check: func(t *testing.T, p1, p2 *Tank) {
+				if p1.X != 18 || p2.X != 40 {
+					t.Errorf("P1 x = %.3f, P2 x = %.3f, want both unchanged", p1.X, p2.X)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := emptyWorld()
+			p1 := place(w, "P1", tt.p1x, tt.p1y, tt.p1h)
+			p2 := place(w, "P2", tt.p2x, tt.p2y, tt.p2h)
+			turn := 0
+			if tt.p1drive == 0 && tt.p2drive == 0 {
+				turn = 1
+			}
+			w.SetInput("P1", tt.p1drive, turn)
+			w.SetInput("P2", tt.p2drive, 0)
+			startOverlap := math.Hypot(p2.X-p1.X, p2.Y-p1.Y) < touch
+			for i := 0; i < tt.steps; i++ {
+				w.Step(dt)
+				if d := math.Hypot(p2.X-p1.X, p2.Y-p1.Y); !startOverlap && d < touch-1e-9 {
+					t.Fatalf("step %d: tanks overlap, distance %.6f", i+1, d)
+				}
+			}
+			tt.check(t, p1, p2)
+		})
+	}
+}

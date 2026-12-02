@@ -190,6 +190,8 @@ func (w *World) Step(dt float64) Events {
 	return ev
 }
 
+// moveTanks turns and drives each live tank, keeping it inside the arena and
+// out of the other tank (Henry, Dec 1: tanks block each other).
 func (w *World) moveTanks(dt float64) {
 	c := w.Cfg
 	for _, t := range w.Tanks {
@@ -198,9 +200,41 @@ func (w *World) moveTanks(dt float64) {
 		}
 		t.Heading += float64(t.turn) * c.TurnRate * dt
 		d := float64(t.drive) * c.TankSpeed * dt
-		t.X = clamp(t.X+math.Cos(t.Heading)*d, c.TankRadius, c.Width-c.TankRadius)
-		t.Y = clamp(t.Y+math.Sin(t.Heading)*d, c.TankRadius, c.Height-c.TankRadius)
+		if d == 0 {
+			continue
+		}
+		x := clamp(t.X+math.Cos(t.Heading)*d, c.TankRadius, c.Width-c.TankRadius)
+		y := clamp(t.Y+math.Sin(t.Heading)*d, c.TankRadius, c.Height-c.TankRadius)
+		t.X, t.Y = w.unblock(t, x, y)
 	}
+}
+
+// unblock returns where t may move instead of (x, y) so that it does not
+// overlap another live tank. An overlapping target is pushed back out along
+// the line between the centers to exactly touching distance, which stops a
+// head-on drive and lets an off-center one slide around. Tanks never push
+// each other. If the pushed-out point is outside the arena, t stays put.
+func (w *World) unblock(t *Tank, x, y float64) (float64, float64) {
+	c := w.Cfg
+	minDist := 2 * c.TankRadius
+	for _, o := range w.Tanks {
+		if o == t || !o.Alive {
+			continue
+		}
+		dx, dy := x-o.X, y-o.Y
+		dist := math.Hypot(dx, dy)
+		if dist >= minDist {
+			continue
+		}
+		if dist == 0 {
+			return t.X, t.Y
+		}
+		x, y = o.X+dx/dist*minDist, o.Y+dy/dist*minDist
+		if x < c.TankRadius || x > c.Width-c.TankRadius || y < c.TankRadius || y > c.Height-c.TankRadius {
+			return t.X, t.Y
+		}
+	}
+	return x, y
 }
 
 // moveShell sweeps s through dt seconds. At each contact along the path it
