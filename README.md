@@ -67,8 +67,9 @@ works for casual play, but don't use it for measurements: it adds a tunnel to ev
 is the whole server with the client built in. Run it, then open the printed URL.
 
 `make zip TEAM=<assigned prefix>` writes `dist/<prefix>bankshot-code.zip`: the **committed** source
-(`git archive HEAD`, so uncommitted edits are left out and the command warns about them) plus the
-four binaries under `bankshot/dist/`. Unzip it on the other laptop and run `go run .` or a binary to
+(`git archive HEAD`) plus the four binaries under `bankshot/dist/`. It refuses to run with uncommitted
+or untracked changes, because the binaries would include them and the source wouldn't. `FORCE=1`
+overrides that for a throwaway test build. Unzip it on the other laptop and run `go run .` or a binary to
 rehearse the hand-in.
 
 ## Results tables

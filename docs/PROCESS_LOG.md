@@ -127,6 +127,19 @@ _No team test results recorded yet._
   source and its Linux binary served the page.
 - Not yet done: the team prefix for file names is unknown; real experiment data.
 
+### 2026-12-01: Go review fixes (build only, not a test result)
+- Reviewed by: Claude (`/ecc:go-review`); fixed with Henry's go-ahead. `go vet`, `staticcheck` and
+  `govulncheck` were clean before and after.
+- Fixed: `make zip` refuses a dirty tree, since the binaries would not match the zipped source.
+  Each connection now gets a ping every 5 s and is dropped after 5 s without an answer, so a laptop
+  that sleeps or loses Wi-Fi frees its seat in about 10 s instead of minutes. The HTTP server has a
+  10 s `ReadHeaderTimeout`. A normal disconnect no longer logs a false "closing the connection" line.
+- What Claude checked: new tests for each fix. The heartbeat test was confirmed to fail with the
+  heartbeat disabled. The zip check was tested in a throwaway clone (dirty refused, `FORCE=1` and a
+  clean tree allowed).
+- Open: the ping adds a few bytes every 5 s per connection. Check in the Wireshark capture that it
+  sits apart from bounce traffic (A7).
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.

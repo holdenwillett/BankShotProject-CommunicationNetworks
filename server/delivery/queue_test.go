@@ -79,8 +79,8 @@ func TestQueueOrderAndHolds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, nil)
 			for _, p := range tt.pushes {
-				if !h.q.Push([]byte(p.msg), p.hold) {
-					t.Fatalf("Push(%s) refused", p.msg)
+				if err := h.q.Push([]byte(p.msg), p.hold); err != nil {
+					t.Fatalf("Push(%s) = %v", p.msg, err)
 				}
 			}
 			sent := h.finish(t)
@@ -137,25 +137,25 @@ func TestQueueWriteErrorStopsRun(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop on a write error")
 	}
-	if h.q.Push([]byte("b"), 0) {
-		t.Error("Push accepted after the queue broke")
+	if err := h.q.Push([]byte("b"), 0); !errors.Is(err, ErrBroken) {
+		t.Errorf("Push after a write error = %v, want ErrBroken", err)
 	}
 }
 
 func TestQueueRefusesAfterCloseAndWhenFull(t *testing.T) {
 	h := newHarness(t, nil)
 	for i := 0; i < MaxPending; i++ {
-		if !h.q.Push([]byte("x"), time.Hour) {
-			t.Fatalf("Push %d refused before the queue was full", i)
+		if err := h.q.Push([]byte("x"), time.Hour); err != nil {
+			t.Fatalf("Push %d = %v before the queue was full", i, err)
 		}
 	}
-	if h.q.Push([]byte("one too many"), time.Hour) {
-		t.Error("Push accepted past MaxPending")
+	if err := h.q.Push([]byte("one too many"), time.Hour); !errors.Is(err, ErrFull) {
+		t.Errorf("Push past MaxPending = %v, want ErrFull", err)
 	}
 	h.q.DropPending()
 	h.finish(t)
-	if h.q.Push([]byte("late"), 0) {
-		t.Error("Push accepted after Close")
+	if err := h.q.Push([]byte("late"), 0); !errors.Is(err, ErrClosed) {
+		t.Errorf("Push after Close = %v, want ErrClosed", err)
 	}
 }
 

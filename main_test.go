@@ -3,9 +3,11 @@ package main
 import (
 	"io/fs"
 	"net"
+	"net/http"
 	"reflect"
 	"regexp"
 	"testing"
+	"time"
 )
 
 func TestJoinURLs(t *testing.T) {
@@ -63,5 +65,19 @@ func TestEmbeddedClient(t *testing.T) {
 	}
 	if _, err := staticFS("/does/not/exist"); err == nil {
 		t.Error("-public with a missing directory accepted")
+	}
+}
+
+// Review finding 3: a client that sends headers slowly must not hold a
+// goroutine forever (gosec G112). WebSockets are hijacked after the upgrade,
+// so this does not limit game connections.
+func TestNewHTTPServerHasHeaderTimeout(t *testing.T) {
+	h := http.NotFoundHandler()
+	srv := newHTTPServer(h)
+	if srv.ReadHeaderTimeout != 10*time.Second {
+		t.Errorf("ReadHeaderTimeout = %v, want 10s", srv.ReadHeaderTimeout)
+	}
+	if srv.Handler == nil {
+		t.Error("handler not set")
 	}
 }

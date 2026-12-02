@@ -10,7 +10,7 @@ ZIP  := dist/$(TEAM)bankshot-code.zip
 # Folder (or files) for make summary
 LOGS ?= logs/homelab
 
-.PHONY: help test dist zip summary homelab homelab-status homelab-logs homelab-fetch homelab-uninstall
+.PHONY: help test dist zip zip-check summary homelab homelab-status homelab-logs homelab-fetch homelab-uninstall
 
 help:
 	@echo "make test               go vet + go test -race"
@@ -36,13 +36,24 @@ dist:
 		GOOS=$$os GOARCH=$$arch $(BUILD) -o $$out . || exit 1; \
 	done
 
-# The ZIP holds what is committed (git archive HEAD) plus the release binaries,
-# so a stray local edit can never end up in the submission.
-zip: dist
+# The ZIP holds what is committed (git archive HEAD) plus binaries built from the
+# working tree. They only match when the tree is clean, so zip refuses a dirty
+# tree (zip-check runs before dist). FORCE=1 overrides that for a test build.
+zip: zip-check dist
 	@[ -n "$(TEAM)" ] || echo "note: no TEAM prefix; use make zip TEAM=<assigned prefix>"
-	@[ -z "$$(git status --porcelain)" ] || echo "warning: uncommitted changes are NOT in the ZIP (it packages HEAD)"
 	git archive --format=zip -o $(ZIP) --prefix=bankshot/dist/ $(addprefix --add-file=,$(BINS)) --prefix=bankshot/ HEAD
 	@echo "wrote $(ZIP)"
+
+zip-check:
+	@if [ -n "$$(git status --porcelain)" ]; then \
+		if [ "$(FORCE)" = 1 ]; then \
+			echo "warning: FORCE=1 with uncommitted changes: the binaries include them, the source in the ZIP does not"; \
+		else \
+			echo "refusing to zip: uncommitted changes would be in the binaries but not in the source."; \
+			echo "commit or stash them first (git status), or use FORCE=1 for a throwaway test build."; \
+			exit 1; \
+		fi; \
+	fi
 
 summary:
 	@go run ./cmd/summarize $(LOGS)

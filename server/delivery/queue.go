@@ -15,8 +15,15 @@ import (
 // reading reaches it and is disconnected rather than skipped.
 const MaxPending = 1024
 
-// ErrClosed is returned by Run when Close was called and the queue drained.
-var ErrClosed = errors.New("delivery queue closed")
+// Why a queue refuses a message (Push) or stops (Run).
+var (
+	// ErrClosed: Close was called. Run returns it once the queue has drained.
+	ErrClosed = errors.New("delivery queue closed")
+	// ErrBroken: a write failed, so nothing more will be written.
+	ErrBroken = errors.New("delivery queue broken by a write error")
+	// ErrFull: MaxPending messages are waiting; the browser stopped reading.
+	ErrFull = errors.New("delivery queue full")
+)
 
 // Sent describes one delivered message. Times are on the server clock.
 type Sent struct {
@@ -58,19 +65,27 @@ func NewQueue(clock func() time.Duration, write func([]byte) error, onSent func(
 }
 
 // Push queues msg to be written no earlier than hold from now, and after every
-// message pushed before it. It reports false when the queue is closed, broken
-// or full.
-func (q *Queue) Push(msg []byte, hold time.Duration) bool {
+// message pushed before it. It returns ErrClosed, ErrBroken or ErrFull when it
+// refuses the message.
+func (q *Queue) Push(msg []byte, hold time.Duration) error {
 	q.mu.Lock()
-	if q.closed || q.broken || len(q.items) >= MaxPending {
-		q.mu.Unlock()
-		return false
+	var err error
+	switch {
+	case q.broken:
+		err = ErrBroken
+	case q.closed:
+		err = ErrClosed
+	case len(q.items) >= MaxPending:
+		err = ErrFull
+	default:
+		now := q.clock()
+		q.items = append(q.items, item{data: msg, hold: hold, enqueued: now, due: now + hold})
 	}
-	now := q.clock()
-	q.items = append(q.items, item{data: msg, hold: hold, enqueued: now, due: now + hold})
 	q.mu.Unlock()
-	q.signal()
-	return true
+	if err == nil {
+		q.signal()
+	}
+	return err
 }
 
 // DropPending discards every message not yet released and returns how many.

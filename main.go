@@ -117,7 +117,7 @@ func run(addr, logDir, publicDir string, testShell, debug bool) error {
 		csvw.Close()
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
-	srv := &http.Server{Handler: web.NewHandler(ctx, hub, static, clock, log.Printf, onSent)}
+	srv := newHTTPServer(web.NewHandler(ctx, hub, static, clock, log.Printf, onSent))
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
@@ -144,6 +144,13 @@ func run(addr, logDir, publicDir string, testShell, debug bool) error {
 		err = nil
 	}
 	return err
+}
+
+// newHTTPServer serves h. ReadHeaderTimeout stops a client that sends its
+// request headers slowly from holding a connection open indefinitely; game
+// WebSockets are hijacked after the upgrade, so it does not limit them.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 }
 
 func staticFS(dir string) (fs.FS, error) {

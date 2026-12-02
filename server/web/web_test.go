@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,11 @@ func setup(t *testing.T) (url string, rows chanSink) {
 
 // setupSent is setup that also reports every delivered message.
 func setupSent(t *testing.T) (url string, rows chanSink, sent chan delivery.Sent) {
+	return setupWith(t, nil)
+}
+
+// setupWith is setupSent with a hook to adjust the handler (e.g. ping timing).
+func setupWith(t *testing.T, tweak func(*handler)) (url string, rows chanSink, sent chan delivery.Sent) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	rows = make(chanSink, 16)
@@ -53,7 +59,11 @@ func setupSent(t *testing.T) (url string, rows chanSink, sent chan delivery.Sent
 		default:
 		}
 	}
-	srv := httptest.NewServer(NewHandler(ctx, hub, static, func() time.Duration { return time.Since(start) }, t.Logf, onSent))
+	h := NewHandler(ctx, hub, static, func() time.Duration { return time.Since(start) }, t.Logf, onSent)
+	if tweak != nil {
+		tweak(h.(*handler))
+	}
+	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		cancel()
 		srv.Close()
@@ -223,5 +233,37 @@ func TestP2ReceivesStartAfterTheDelay(t *testing.T) {
 		case <-timeout:
 			t.Fatal("no held message reported")
 		}
+	}
+}
+
+// Review finding 4: a tick can still broadcast to a browser whose queue was
+// just closed on disconnect. That is normal and must not be logged as a stuck
+// browser or touch the (already closing) connection.
+func TestSendToClosedQueueIsSilent(t *testing.T) {
+	var logs []string
+	c := &client{addr: "192.168.50.107:1", logf: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}
+	c.q = delivery.NewQueue(func() time.Duration { return 0 }, func([]byte) error { return nil }, nil)
+	c.q.Close()
+	c.Send([]byte(`{"type":"state"}`), 0) // c.conn is nil: closing it here would panic
+	if len(logs) != 0 {
+		t.Errorf("logged %q", logs)
+	}
+}
+
+// Review finding 2: a browser that stops answering (laptop asleep, Wi-Fi gone)
+// must not keep its seat. A client that never reads never answers pings.
+func TestUnresponsiveClientLosesItsSeat(t *testing.T) {
+	url, _, _ := setupWith(t, func(h *handler) {
+		h.pingEvery = 50 * time.Millisecond
+		h.pingTimeout = 100 * time.Millisecond
+	})
+	dial(t, url) // joins, then never reads again
+	live := dial(t, url)
+	if w := read(t, live); w["type"] != "welcome" {
+		t.Fatalf("live client got %v", w)
+	}
+	l := readUntil(t, live, "lobby")
+	if l["playerId"] != "P1" || l["host"] != true || l["room"] != "waiting" {
+		t.Fatalf("after the silent client was dropped, lobby = %v", l)
 	}
 }

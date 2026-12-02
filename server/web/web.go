@@ -17,7 +17,14 @@ import (
 	"bankshot/server/room"
 )
 
-const writeTimeout = 5 * time.Second
+const (
+	writeTimeout = 5 * time.Second
+	// A browser that has not answered a ping within pingTimeout is dropped,
+	// so a sleeping laptop or lost Wi-Fi frees its seat within ~10 s instead
+	// of waiting minutes for TCP to notice. Ping frames are a few bytes.
+	pingEvery   = 5 * time.Second
+	pingTimeout = 5 * time.Second
+)
 
 type handler struct {
 	ctx    context.Context // ends every connection on shutdown
@@ -26,6 +33,8 @@ type handler struct {
 	clock  func() time.Duration
 	logf   func(string, ...any)
 	onSent func(addr string, s delivery.Sent)
+
+	pingEvery, pingTimeout time.Duration
 }
 
 // NewHandler serves files from static and upgrades WebSocket requests. clock
@@ -37,7 +46,8 @@ func NewHandler(ctx context.Context, hub *room.Hub, static fs.FS, clock func() t
 	if onSent == nil {
 		onSent = func(string, delivery.Sent) {}
 	}
-	return &handler{ctx: ctx, hub: hub, static: http.FileServerFS(static), clock: clock, logf: logf, onSent: onSent}
+	return &handler{ctx: ctx, hub: hub, static: http.FileServerFS(static), clock: clock, logf: logf, onSent: onSent,
+		pingEvery: pingEvery, pingTimeout: pingTimeout}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +73,8 @@ func (h *handler) serveWS(w http.ResponseWriter, r *http.Request) {
 	h.logf("connection from %s", c.addr)
 
 	h.hub.Join(c)
+	hbCtx, stopHeartbeat := context.WithCancel(h.ctx)
+	go h.heartbeat(hbCtx, c)
 	for {
 		_, data, err := conn.Read(h.ctx)
 		// Arrival time for the timing log: sampled as soon as the frame is
@@ -73,11 +85,37 @@ func (h *handler) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		h.hub.Handle(c, data, at)
 	}
+	stopHeartbeat()
 	c.q.DropPending() // the browser is gone; nothing queued can reach it
 	h.hub.Leave(c)
 	c.Close()
 	<-c.done
 	h.logf("connection from %s closed", c.addr)
+}
+
+// heartbeat pings c until ctx ends. A missing pong closes the connection,
+// which ends serveWS's read loop and so frees the seat through the normal
+// Leave path. Pongs are processed by that read loop.
+func (h *handler) heartbeat(ctx context.Context, c *client) {
+	t := time.NewTicker(h.pingEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, h.pingTimeout)
+		err := c.conn.Ping(pctx)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				h.logf("%s: no answer to ping within %v; closing", c.addr, h.pingTimeout)
+			}
+			c.conn.CloseNow()
+			return
+		}
+	}
 }
 
 // client is one browser. Its messages go through a delivery.Queue, which
@@ -92,10 +130,11 @@ type client struct {
 }
 
 func (c *client) Send(b []byte, hold time.Duration) {
-	if !c.q.Push(b, hold) {
-		// Full (the browser stopped reading), closed or broken. Skipping a
-		// gameplay message would break ordering, so end the connection.
-		c.logf("%s: message not queued; closing the connection", c.addr)
+	// Closed or broken means the connection is already going away (a tick can
+	// race a disconnect); nothing to do. Full means the browser stopped
+	// reading: skipping a gameplay message would break ordering, so end it.
+	if err := c.q.Push(b, hold); errors.Is(err, delivery.ErrFull) {
+		c.logf("%s: %v; closing the connection", c.addr, err)
 		c.conn.CloseNow()
 	}
 }
