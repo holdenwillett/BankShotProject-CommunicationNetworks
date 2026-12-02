@@ -1,0 +1,68 @@
+{
+  "comment": "Bankshot map pool (Holden, Dec 2). One random map per round, from these five. Arena 960 x 540, origin top-left, +y down. Obstacles are solid boxes centered at x,y; length is the size along x and width the size along y when rotation is 0 (all rotations are 0 for now). Spawns are tank centers; heading in radians, 0 = facing right. See docs/PROTOCOL.md.",
+  "maps": [
+    {
+      "id": "open-table",
+      "name": "Open table",
+      "surface": "wood",
+      "spawns": [
+        { "id": "P1", "x": 160, "y": 270, "heading": 0 },
+        { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
+      ],
+      "obstacles": []
+    },
+    {
+      "id": "center-block",
+      "name": "Center block",
+      "surface": "tile",
+      "spawns": [
+        { "id": "P1", "x": 160, "y": 270, "heading": 0 },
+        { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
+      ],
+      "obstacles": [
+        { "x": 480, "y": 270, "length": 120, "width": 120, "rotation": 0 }
+      ]
+    },
+    {
+      "id": "twin-bars",
+      "name": "Twin bars",
+      "surface": "wood",
+      "spawns": [
+        { "id": "P1", "x": 160, "y": 270, "heading": 0 },
+        { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
+      ],
+      "obstacles": [
+        { "x": 480, "y": 150, "length": 220, "width": 26, "rotation": 0 },
+        { "x": 480, "y": 390, "length": 220, "width": 26, "rotation": 0 }
+      ]
+    },
+    {
+      "id": "four-pillars",
+      "name": "Four pillars",
+      "surface": "tile",
+      "spawns": [
+        { "id": "P1", "x": 160, "y": 270, "heading": 0 },
+        { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
+      ],
+      "obstacles": [
+        { "x": 330, "y": 150, "length": 60, "width": 60, "rotation": 0 },
+        { "x": 630, "y": 150, "length": 60, "width": 60, "rotation": 0 },
+        { "x": 330, "y": 390, "length": 60, "width": 60, "rotation": 0 },
+        { "x": 630, "y": 390, "length": 60, "width": 60, "rotation": 0 }
+      ]
+    },
+    {
+      "id": "offset-walls",
+      "name": "Offset walls",
+      "surface": "wood",
+      "spawns": [
+        { "id": "P1", "x": 140, "y": 400, "heading": 0 },
+        { "id": "P2", "x": 820, "y": 140, "heading": 3.141593 }
+      ],
+      "obstacles": [
+        { "x": 340, "y": 180, "length": 26, "width": 240, "rotation": 0 },
+        { "x": 620, "y": 360, "length": 26, "width": 240, "rotation": 0 }
+      ]
+    }
+  ]
+}

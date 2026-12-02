@@ -144,6 +144,100 @@ _No team test results recorded yet._
 - Open: the ping adds a few bytes every 5 s per connection. Check in the Wireshark capture that it
   sits apart from bounce traffic (A7).
 
+### 2026-12-02: Menus and toy-tank look from Holden's UI plan (build only, not a test result)
+- Built by: Holden with Claude, following Holden's UI plan (title, waiting, playing, result screens;
+  toy tanks; play surfaces).
+- What was built:
+  - **Screens:** a title screen (BANKSHOT, **Play**, "Two players · Same Wi-Fi", and a controls
+    strip generated from the key bindings in `public/input.js`) that takes no seat until Play.
+  - A waiting screen with the join address, the host's delay selector and **Back to title**. A full
+    room keeps the visitor on the title with "Both seats are occupied", and an opponent leaving
+    shows the server's reason on the waiting screen.
+  - A result scorecard over the frozen field that leaves "Bounce #N" visible. It names a self-hit
+    ("P1 was hit by their own ricochet"), shows Restart and the delay selector to the host, and
+    "Waiting for host" to the guest.
+  - **Focus:** focus moves to the arena in play and to Play, Back or Restart on menus. A Space press
+    that activates a button never fires a shot.
+  - **Art:** overhead toy tanks (tracks, hull, turret, barrel, contact shadow, label chip under the
+    tracks) and outlined plastic shells, on a wooden table, tiled floor or woven rug inside a
+    plastic rim. Round, player and P2 delay sit on paper labels above the field.
+  - **Layout:** the whole board scales to fit the window. CSS moved to `public/style.css`.
+- Map handling: `docs/PROTOCOL.md` now proposes an optional `map` field on `start` (surface plus
+  obstacle boxes). Until the server sends it, the client chooses the surface from `roundId`
+  (pool: wood, tile), so both screens agree and each rematch changes surface. `?surface=` pins one
+  screen's surface. Props are drawn only when `map.obstacles` arrives.
+- What Claude checked (fixture only, one browser): title → Play by keyboard → waiting → Back; the
+  room-full message; Space on Play and on Restart did not fire; host and guest scorecards for a
+  hit, self-hit and draw; round 2 switched wood → tile; the props scenario drew both blocks; the
+  opponent-left message; and the whole board in view at 1366×768 and 1024×600.
+- Not built: CPU practice (needs server-side inputs from Henry; the plan says to show it only once
+  it works), server-side maps and obstacle physics (Henry).
+- Not yet done: nothing on Henry's server, two laptops or camera. All assumptions stay UNVERIFIED.
+
+### 2026-12-02: First two play surfaces decided (decision, not a test result)
+- Decided by: Holden
+- What Claude suggested: pick two of wood, tile and rug; the default pool was wood + tile.
+- What we decided: wooden table and tiled floor. `SURFACE_POOL` in `public/client.js` stays
+  `['wood', 'tile']`. The rug is still drawn but only appears with `?surface=rug`.
+- Status: UNVERIFIED. Readability on camera (A16) and frame cost (A14) still need checking on both
+  surfaces.
+
+### 2026-12-02: Random map from a pool of five (decision + client build, not a test result)
+- Decided by: Holden. "Random map" means a new random map is chosen every time a game (round)
+  starts, from five maps total.
+- What Claude suggested: prepared layouts rather than moving obstacles; avoid the same map twice in
+  a row; axis-aligned boxes only, so Henry's collision code stays simple; let the host lock one map
+  for the evidence runs.
+- What was built:
+  - **`public/maps.json`**, the five maps: Open table (wood, no props), Center block (tile),
+    Twin bars (wood), Four pillars (tile) and Offset walls (wood, its own spawns). Because the
+    server embeds `public/`, Henry can read the same file.
+  - **`docs/PROTOCOL.md`:** the server picks one map at random per round with no immediate repeat,
+    and sends it in `start.map`.
+  - **Props** are painted dark green so they stand apart from both surfaces. On wood, the first
+    wood-colored blocks blended into the grain.
+  - **The fixture's `?fixture=maps`** imitates the selection, so all five maps can be seen offline.
+    Its messages now go through one first-in, first-out queue: an injected test message had
+    arrived ahead of an older snapshot because Chrome delays timers differently inside the 60 Hz
+    loop.
+- What Claude checked (fixture only, one browser): a geometry check (now the Go test
+  `maps_test.go`, see the next entry) found every spawn at least
+  148 units from any prop, every prop inside the arena, and every gap wide enough for a tank. All
+  five maps drew with the props and spawns in place. In 500 picks there were no back-to-back
+  repeats, with an even spread (93–111 per map). Each host Restart got a new map, and the client
+  counted 0 out-of-order messages after the queue fix.
+- What's still Henry's: choosing the map and sending `start.map`, shell bounces off props and
+  tanks blocked by props, and a host map lock for the evidence runs.
+- Status: UNVERIFIED. Nothing has run against the real server, on two laptops or on camera.
+
+### 2026-12-02: Go only, map test in Go, first run against the real server (agent run, not a team test)
+- Asked by: Holden: use the project's languages, Go and browser JavaScript, not Node.js.
+- What changed:
+  - The repo never used Node. Claude had used Node only for throwaway helpers outside the repo (a
+    local web server, a syntax check, the map geometry check), and stopped.
+  - Go 1.27.4 was installed on Holden's laptop: the official go.dev zip, SHA-256 checked, unpacked
+    to `%LOCALAPPDATA%\Programs\go` and added to the user PATH. No admin rights were needed.
+  - The map check is now `maps_test.go`, which runs with `go test ./...` and `make test`. It reads
+    the embedded `public/maps.json` and the game's own sizes, and checks for exactly 5 maps with
+    unique IDs and wood/tile surfaces, props inside the arena, every gap wide enough for a tank,
+    and clear P1/P2 spawns.
+- What Claude checked: `go vet ./...` and `go test ./...` pass, including Henry's nine packages
+  with the new client, plus `TestMapPool` and `TestMapGeometry` on all five maps. The `-race` flag
+  wasn't run on Windows.
+- Real-server run (one laptop, two tabs of Claude's preview browser, `go run . -public ./public
+  -test-shell`, 0 ms):
+  - Both tabs joined (P1 host, P2 guest) and the round started.
+  - Both drew the same cues, #1 and #2, and sent `bounceDrawn`, with 0 out-of-order, stale or
+    duplicate messages. The server served the new page and the client's field names matched.
+  - **But** the CSV rows were `missing_p2`: P2's tab was hidden, so it didn't draw until about 11 s
+    later, after the server's 5 s timeout. P1's hidden tab had also confirmed about 1.5 s late.
+    This shows the background-tab risk in A2 and that the timeout works. It is not timing evidence.
+  - `map` was absent, as expected, because the server doesn't send maps yet.
+- What we changed or kept: kept the client as is. For real runs, each player needs their own laptop
+  with the game window in front (A2, A11).
+- Status: A13 (field names match) looks consistent from this run but stays UNVERIFIED until the
+  team runs two laptops. Everything else is unchanged.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -164,11 +258,19 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 | A11 | Both laptops use the same browser, with Wi-Fi power saving off (plugged in). | Different compositors, or Wi-Fi power-save wakeups (tens to 100+ ms), change the baseline and the spread. | Record the browser and version, OS, refresh rate and power state for both machines in the first test entry. | UNVERIFIED |
 | A12 | Drawing shells at raw 20 Hz snapshot positions (no interpolation) is acceptable. | The marker can appear while the drawn shell still looks short of the wall (up to ~50 ms). It's visual only; cue timing doesn't depend on it. | Watch the pilot clip and decide whether viewers find it confusing. | UNVERIFIED |
 | A13 | The proposed message fields in `docs/PROTOCOL.md` match Henry's server. | Any mismatch silently drops messages. | First joint run: the `?debug` panel shows no stale, out-of-order or duplicate counts, and the CSV gets complete rows. | UNVERIFIED |
+| A14 | The new art does not slow the frame. The surface is painted once into an offscreen canvas, but the toy tanks draw more shapes per frame than before. | Slower frames delay `bounceDrawn` (A2) and could differ between the two laptops. | On both laptops, compare `?debug` frame ms and long frames on the title screen and in play against the Dec 1 client. | UNVERIFIED |
+| A15 | A random map every round does not spoil the 0/100/200 ms comparison. | The rematch is how the delay setting changes, so each setting would get a different map: different props, different bank shots, possibly different frame cost. The plan's §7 needs the same layout and opening shot at all three settings. `?surface=` only pins the look, not the props. | Before the evidence session, Henry adds a host map lock (proposal in `docs/PROTOCOL.md`), and we run all three settings on one map, preferably `open-table`. | UNVERIFIED |
+| A17 | All five maps are playable and fair: spawns are clear, each tank can reach the other, and bank shots off props come back. | The geometry script only checks spacing, not how the maps play. | Play at least one round on each map on two laptops. Note any spawn that is too exposed or any shot that gets stuck. | UNVERIFIED |
+| A18 | A shell bouncing off a prop shows its marker on the prop's visible edge, with one bounce ID per contact. | The client draws prop edges on the `maps.json` bounds; Henry's collision must use the same bounds and the same `bounce` message. | Once the server supports props, fire at a prop with `?debug` on both screens and check the marker and the log row. | UNVERIFIED |
+| A16 | The bounce marker and "Bounce #N" stay readable on camera on every surface. | Wood grain and the rug's border are busier than the old plain floor. | Pilot clip on each surface in the pool; read the label and find the marker frame by frame. | UNVERIFIED |
 
 ## Open decisions (Holden)
 
 - ~~Simultaneous hits~~: decided Dec 1. Same tick → draw (see the entry above).
 - **Gameplay constants** (speeds, cooldown, radii): proposed in `docs/PROTOCOL.md`; tune on both laptops.
 - **Trial count per delay:** choose after the pilot (implementation plan §7).
+- ~~First two play surfaces~~: decided Dec 2 (Holden). Wooden table and tiled floor (see the entry above).
+- ~~What "random map" means~~: decided Dec 2 (Holden). A random map each round from five prepared
+  maps (see the entry above).
 - ~~Firing point-blank into a wall~~: decided Dec 1 (Henry). The shooter is knocked out (see the entry above).
 - ~~Tanks overlapping each other~~: decided Dec 1 (Henry). Tanks block each other (see the entry above).

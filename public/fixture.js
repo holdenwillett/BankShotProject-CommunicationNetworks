@@ -7,12 +7,19 @@
 // server/game.js. Messages go through the same JSON parse path as a real
 // WebSocket so client.js cannot tell the difference.
 //
+// Press Play on the title screen to "connect".
 // Scenarios:
 //   ?fixture            P1 fires one demo shell at a slight angle; you can drive and fire
 //   ?fixture=burst      two bounces in the same tick, then a bounce and the end in the same tick
+//   ?fixture=maps       a random map from public/maps.json every round, no immediate repeat
+//                       (what docs/PROTOCOL.md asks the server to do); &map=<id> forces one
+//   ?fixture=full       the room is full: the title screen explains and no seat is taken
+//   ?fixture=leave      the opponent leaves 2.5 s into the round
 // Options:
 //   &as=p2              be P2 (not host). Server→browser messages are held by &delay=0|100|200
 //   &delay=200          starting P2 delay
+//   &wait=1500          ms before the "opponent" joins (default 1500); &wait=never stays waiting
+//   &end=hit|self|draw  how burst's forced end is reported (default hit)
 (function () {
   'use strict';
 
@@ -44,15 +51,47 @@
       this.emittedAt = new Map(); // bounceId -> performance.now() when created
       this.confirmations = []; // { bounceId, emitToConfirmMs }
       this.timer = null;
+      this.endKind = ['hit', 'self', 'draw'].includes(opts.end) ? opts.end : 'hit';
+      this.waitMs = opts.waitMs === 'never' ? null : Number(opts.waitMs || 1500);
+      this.forceMap = opts.map || null;
+      this.pool = [];
+      this.lastMapId = null;
+      if (this.scenario === 'maps' || this.scenario === 'props') {
+        fetch('maps.json')
+          .then((r) => r.json())
+          .then((j) => { this.pool = j.maps || []; })
+          .catch((e) => console.warn('[fixture] could not load maps.json', e));
+      }
       window.__fixture = this;
 
       setTimeout(() => {
         this.readyState = 1;
         if (this.onopen) this.onopen({});
+        if (this.scenario === 'full') {
+          this._send({ type: 'full', message: 'The room is full: two players are already playing.' }, false);
+          setTimeout(() => this.close(), 20);
+          return;
+        }
         this._send({ type: 'welcome', playerId: this.role, host: this.role === 'P1',
           runId: this.runId, room: 'waiting', nextDelay: this.nextDelay }, false);
-        setTimeout(() => this._startRound(), 600); // "opponent joins"
+        if (this.waitMs !== null) setTimeout(() => this._startRound(), this.waitMs); // "opponent joins"
       }, 50);
+    }
+
+    // The fixture's opponent disconnects: the survivor becomes P1/host in a new run.
+    _opponentLeaves() {
+      if (this.readyState !== 1 || this.room !== 'playing') return;
+      clearInterval(this.timer);
+      this.timer = null;
+      this.room = 'waiting';
+      this.role = 'P1';
+      this.runId = 'fx-' + Date.now().toString(36);
+      this.seq = 0;
+      this.roundId = 0;
+      this.bounceId = 0;
+      this._send({ type: 'lobby', room: 'waiting', nextDelay: this.nextDelay, playerId: 'P1', host: true,
+        runId: this.runId, message: 'Your opponent left. You are now Blue P1 (host). Waiting for a new opponent.' },
+      false);
     }
 
     // ------------------------------------------------------------ socket API
@@ -110,13 +149,28 @@
 
     // ------------------------------------------------------------ server imitation
     // Serialize at creation (so a held snapshot cannot change), then hold P2's copy.
+    // One first-in, first-out outbox, like the server's delivery queue: a
+    // message is released at its due time but never before an earlier one.
+    // (Separate setTimeout calls can reorder: Chrome clamps timers started
+    // inside the 60 Hz interval to >= 4 ms but not ones started elsewhere.)
     _send(obj, gameplay) {
       if (gameplay) obj.seq = ++this.seq;
       const payload = JSON.stringify(obj);
       const hold = gameplay && this.role === 'P2' ? this.activeDelay : 0;
-      setTimeout(() => {
+      (this.outbox || (this.outbox = [])).push({ due: performance.now() + hold, payload });
+      if (!this.pumpTimer) this.pumpTimer = setTimeout(() => this._pump(), 0);
+    }
+
+    _pump() {
+      this.pumpTimer = null;
+      const now = performance.now();
+      while (this.outbox.length && this.outbox[0].due <= now) {
+        const { payload } = this.outbox.shift();
         if (this.readyState === 1 && this.onmessage) this.onmessage({ data: payload });
-      }, hold);
+      }
+      if (this.outbox.length) {
+        this.pumpTimer = setTimeout(() => this._pump(), Math.max(0, this.outbox[0].due - now));
+      }
     }
 
     _common() {
@@ -160,9 +214,78 @@
         this._addShell('P1', 200, 270, Math.cos(a) * SHELL_SPEED, Math.sin(a) * SHELL_SPEED);
       }
 
-      this._send(Object.assign({ type: 'start' }, this._common(),
-        { arena: ARENA, tanks: this._poses(), shells: this._shellViews() }), true);
+      // `map` on start (docs/PROTOCOL.md). Only the maps scenario sends one, so
+      // the other scenarios exercise the client's fallback surface choice.
+      this.map = null;
+      const def = this._pickMap();
+      if (def) {
+        this.map = { id: def.id, name: def.name, surface: def.surface, obstacles: def.obstacles };
+        this.lastMapId = def.id;
+        for (const sp of def.spawns) Object.assign(this._tank(sp.id), { x: sp.x, y: sp.y, heading: sp.heading });
+        // The demo shell starts just ahead of P1's barrel instead of a fixed spot.
+        const p1 = this._tank('P1');
+        const s = this.shells[0];
+        if (s) {
+          const a = p1.heading - 0.35;
+          Object.assign(s, { x: p1.x + Math.cos(p1.heading) * 40, y: p1.y + Math.sin(p1.heading) * 40,
+            vx: Math.cos(a) * SHELL_SPEED, vy: Math.sin(a) * SHELL_SPEED });
+        }
+      }
+
+      const start = { arena: ARENA, tanks: this._poses(), shells: this._shellViews() };
+      if (this.map) start.map = this.map;
+      this._send(Object.assign({ type: 'start' }, this._common(), start), true);
       if (!this.timer) this.timer = setInterval(() => this._step(), 1000 / TICK_HZ);
+      if (this.scenario === 'leave') setTimeout(() => this._opponentLeaves(), 2500);
+    }
+
+    // Random map from the pool, never the same one twice in a row (if there is a choice).
+    _pickMap() {
+      if (!this.pool.length) return null;
+      if (this.forceMap) return this.pool.find((m) => m.id === this.forceMap) || null;
+      const choices = this.pool.length > 1 ? this.pool.filter((m) => m.id !== this.lastMapId) : this.pool;
+      return choices[Math.floor(Math.random() * choices.length)];
+    }
+
+    // Fixture-only: push a tank back out of any block it drove into.
+    _blockTank(t) {
+      if (!this.map) return;
+      const R = ARENA.tankRadius;
+      for (const o of this.map.obstacles) {
+        const minX = o.x - o.length / 2 - R;
+        const maxX = o.x + o.length / 2 + R;
+        const minY = o.y - o.width / 2 - R;
+        const maxY = o.y + o.width / 2 + R;
+        if (t.x <= minX || t.x >= maxX || t.y <= minY || t.y >= maxY) continue;
+        const push = [t.x - minX, maxX - t.x, t.y - minY, maxY - t.y];
+        const i = push.indexOf(Math.min(...push));
+        if (i === 0) t.x = minX; else if (i === 1) t.x = maxX; else if (i === 2) t.y = minY; else t.y = maxY;
+      }
+    }
+
+    // Fixture-only: a shell bounces off an axis-aligned block. Returns the
+    // contact point or null. (The real server owns obstacle physics.)
+    _bounceOffBlocks(s, x0, y0) {
+      if (!this.map) return null;
+      const r = ARENA.shellRadius;
+      for (const o of this.map.obstacles) {
+        const minX = o.x - o.length / 2 - r;
+        const maxX = o.x + o.length / 2 + r;
+        const minY = o.y - o.width / 2 - r;
+        const maxY = o.y + o.width / 2 + r;
+        if (s.x <= minX || s.x >= maxX || s.y <= minY || s.y >= maxY) continue;
+        if (x0 <= minX || x0 >= maxX) {
+          const edge = x0 <= minX ? minX : maxX;
+          s.x = 2 * edge - s.x;
+          s.vx = -s.vx;
+          return { x: edge, y: s.y };
+        }
+        const edge = y0 <= minY ? minY : maxY;
+        s.y = 2 * edge - s.y;
+        s.vy = -s.vy;
+        return { x: s.x, y: edge };
+      }
+      return null;
     }
 
     _addShell(owner, x, y, vx, vy) {
@@ -190,6 +313,7 @@
         t.heading += t.turn * TURN_RATE * dt;
         t.x = clamp(t.x + Math.cos(t.heading) * t.drive * TANK_SPEED * dt, R, W - R);
         t.y = clamp(t.y + Math.sin(t.heading) * t.drive * TANK_SPEED * dt, R, H - R);
+        this._blockTank(t);
       }
 
       const now = performance.now();
@@ -219,6 +343,10 @@
         }
         s.x = nx;
         s.y = ny;
+        if (!hit) {
+          const c = this._bounceOffBlocks(s, x0, y0);
+          if (c) { cx = c.x; cy = c.y; hit = true; }
+        }
         if (hit) {
           s.bounced = true;
           const id = ++this.bounceId;
@@ -241,12 +369,21 @@
         }
         if (ended) break;
       }
-      if (!ended && endNow) ended = { shooter: 'P1', eliminated: 'P2' };
+      if (!ended && endNow) {
+        ended = this.endKind === 'self' ? { shooter: 'P1', eliminated: 'P1' }
+          : this.endKind === 'draw' ? { shooter: null, eliminated: null }
+            : { shooter: 'P1', eliminated: 'P2' };
+      }
 
       if (ended) {
-        this._tank(ended.eliminated).alive = false;
         this.room = 'finished';
-        const winner = ended.eliminated === 'P1' ? 'P2' : 'P1';
+        let winner = null;
+        if (ended.eliminated) {
+          this._tank(ended.eliminated).alive = false;
+          winner = ended.eliminated === 'P1' ? 'P2' : 'P1';
+        } else {
+          for (const t of this.tanks) t.alive = false; // draw: both hit in one tick
+        }
         this._send(Object.assign({ type: 'end' }, this._common(),
           { winner, shooter: ended.shooter, eliminated: ended.eliminated,
             tanks: this._poses(), shells: this._shellViews() }), true);
