@@ -1,0 +1,62 @@
+# Bankshot browser/server message contract
+
+**Status: PROPOSAL from Holden's side, Dec 1. Henry needs to review it before either half depends on it.**
+Field names below are what `public/client.js` currently sends and expects. If Henry's server uses
+different names, change this file first, then both halves.
+
+All messages are JSON text frames on one WebSocket per browser, opened at
+`ws://<page host>:<page port>/` (same host and port that served the page).
+
+## Conventions
+
+- **Coordinates** are world units. The arena is `width × height` (proposed 960 × 540), origin at the
+  top-left, +x right, +y down.
+- **Heading** is in radians. 0 points right (+x); positive turns clockwise on screen (because +y is down).
+- **`seq`** increases by one for every gameplay message the server creates (`start`, `state`, `bounce`,
+  `end`). The client counts anything with `seq <= last seq` as out of order. It drops out-of-order
+  `state` snapshots, but still processes `bounce` and `end`.
+- **`bounceId`** is unique within a `runId`. The client deduplicates by `runId + roundId + bounceId`.
+- Player IDs are the strings `"P1"` (blue, host) and `"P2"` (orange).
+
+## Server → browser
+
+| type | fields | client behavior |
+|---|---|---|
+| `welcome` | `playerId`, `host` (bool), `runId`, `room` (`waiting`/`playing`/`finished`), `nextDelay` | Sets seat and host flag. A new `runId` clears all old round state, cues and confirmations. |
+| `lobby` | `room`, `nextDelay`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay` and to announce host promotion. |
+| `full` | `message` | Shows the message; the client does not take a seat. |
+| `error` | `message` | Shows the message. |
+| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `tanks`, `shells` | Begins a round. Clears the winner and held-input state. Re-sends any keys still held. |
+| `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells` | Replaces tank and shell positions. No interpolation or prediction. |
+| `bounce` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `bounceId`, `shellId`, `x`, `y`, `vx`, `vy` | Queues a cue. `x,y` = **shell center at the moment of contact**. `vx,vy` = outgoing velocity. |
+| `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result. Undrawn cues are still drawn and confirmed. |
+
+Tank: `{ id, x, y, heading, alive }`. Shell: `{ id, x, y, vx, vy, owner }`.
+
+## Browser → server
+
+| type | fields | when |
+|---|---|---|
+| `input` | `roundId`, `drive` (−1/0/1), `turn` (−1/0/1) | When the held W/S/A/D state changes, on focus loss (zeros), and right after `start` if keys are held. |
+| `fire` | `roundId` | Once per Space press (key repeat ignored). |
+| `setDelay` | `delayMs` (0/100/200) | Host changes the selector while waiting or finished. |
+| `restart` | `roundId` (the finished round), `delayMs` | Host clicks Restart. The button disables itself until the next `start`/`lobby`. |
+| `bounceDrawn` | `runId`, `roundId`, `bounceId` | Once per cue, right after the animation frame that first draws it returns from its canvas calls. |
+
+The client sends no timestamps. The server supplies the player identity from the socket and the
+arrival time (see the implementation plan, §5).
+
+## Proposed gameplay constants (Holden defines; all UNVERIFIED, tune on both laptops)
+
+| constant | proposal | notes |
+|---|---|---|
+| arena | 960 × 540 | |
+| tank radius | 18 | |
+| shell radius | 5 | |
+| tank speed | 140 units/s | forward and reverse the same |
+| turn rate | 2.6 rad/s (≈150°/s) | can turn while moving |
+| shell speed | 320 units/s | crosses the arena in 3 s; keep slow enough to read on 30 fps video |
+| shell lifetime | 4 s | |
+| fire cooldown | 400 ms | |
+| spawns | P1 (160, 270) heading 0; P2 (800, 270) heading π | |
+| simultaneous hits | **Decided by Holden, Dec 1:** if both tanks are hit in the same server tick, the round is a draw (`winner: null`, `shooter: null`, `eliminated: null`, both tanks `alive: false`). Hits in different ticks: the earlier one wins as usual. | client renders "Draw"; server side (`server/game.js`) is Henry's to implement |
