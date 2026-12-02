@@ -33,14 +33,38 @@ If the second laptop can't load the page, check the firewall (allow incoming con
 
 ## Run it on the homelab
 
-The homelab Mac mini already uses port 8080 for something else, so use 8090:
+The server runs on Henry's Mac mini as a per-user launchd agent (`com.bankshot.server`) on port 8090
+(8080 is taken there). Deploy or update it from a laptop that has the `homelab` ssh alias:
 
 ```sh
-./bankshot -addr :8090
+make homelab            # build for the Mac, copy it, (re)start the agent; prints the join URL
+make homelab-status     # agent state, who holds the port, last log lines
+make homelab-logs       # tail the server log
+make homelab-fetch      # copy the run CSVs to logs/homelab/ (nothing on the Mac is deleted)
+make homelab-uninstall  # stop the agent and remove its plist; keeps ~/bankshot and its logs
 ```
 
 Both laptops then open `http://192.168.50.218:8090` on Henry's home network. The Tailscale address also
 works for casual play, but don't use it for measurements: it adds a tunnel to every message.
+
+- **Self-contained.** Everything is in `~/bankshot` on the Mac (`bin/`, `logs/`, the filled-in plist).
+  The only file outside it is `~/Library/LaunchAgents/com.bankshot.server.plist`, which launchd needs
+  to start the agent at login. The script only loads or unloads that one label, and refuses to
+  install if any other process holds the port.
+- **Runs while Henry's user is logged in** on the Mac mini. It restarts after a crash and starts again
+  at login.
+- **Logs.** Server output goes to `~/bankshot/logs/server.log`. The timing CSVs and (with the homelab
+  default `HOMELAB_DEBUG=1`) the delivery CSV go to the same folder.
+- **The client is built into the binary.** After Holden changes `public/`, run `make homelab` again.
+- **Capturing for the report.** On the Mac mini, run
+  `sudo tcpdump -i en1 -w ~/bankshot/logs/<runId>.pcap tcp port 8090`. That one file holds both
+  laptops' connections. In Wireshark, filter with `tcp.port == 8090 && ip.addr == <P2-laptop-IP>`.
+  `en1` is the Mac's Wi-Fi; if it gets Ethernet, use that interface instead.
+
+## Release binaries
+
+`make dist` builds `dist/bankshot-{linux-amd64,darwin-arm64,darwin-amd64,windows-amd64.exe}`. Each one
+is the whole server with the client built in. Run it, then open the printed URL.
 
 ## Options
 

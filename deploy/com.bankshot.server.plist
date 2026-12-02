@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Bankshot server as a per-user launchd agent on the homelab Mac mini.
+  deploy/homelab.sh fills in __HOME__ and __PORT__ and __DEBUG__ on the Mac,
+  keeps the filled-in copy in ~/bankshot/, and installs it as
+  ~/Library/LaunchAgents/com.bankshot.server.plist (the only file outside
+  ~/bankshot). It touches no other agent or service.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.bankshot.server</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/bankshot/bin/bankshot</string>
+		<string>-addr</string>
+		<string>:__PORT__</string>
+		<string>-logdir</string>
+		<string>__HOME__/bankshot/logs</string>
+		__DEBUG__
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>__HOME__/bankshot</string>
+
+	<!-- Start at login and when installed. -->
+	<key>RunAtLoad</key>
+	<true/>
+
+	<!-- Restart after a crash, but not after a clean stop (exit 0 on SIGTERM). -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+
+	<!-- Interactive: no App Nap or timer coalescing, which would delay the P2
+	     hold queue's timers (Process Log A5). -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+
+	<key>StandardOutPath</key>
+	<string>__HOME__/bankshot/logs/server.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/bankshot/logs/server.log</string>
+</dict>
+</plist>

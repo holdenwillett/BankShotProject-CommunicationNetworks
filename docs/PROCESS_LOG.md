@@ -100,6 +100,23 @@ _No team test results recorded yet._
 - Not yet done: nothing over Wi-Fi, in a browser, or on two laptops. A4 and A5 stay UNVERIFIED: the
   loopback numbers only show the queue itself, not the network or rendering.
 
+### 2026-12-01: Server deployed to the homelab Mac mini (deploy + scripted run, not a team test)
+- Deployed by: Henry with Claude
+- What was built: `make homelab` / `deploy/homelab.sh`. It installs a per-user launchd agent
+  `com.bankshot.server` on the Mac mini, serving on :8090 with `-debug`. Everything is in `~/bankshot`
+  except `~/Library/LaunchAgents/com.bankshot.server.plist`. It uses `ProcessType Interactive` so macOS
+  doesn't coalesce the queue's timers. `make dist` builds release binaries for four platforms.
+- What Claude checked: other services untouched (same listening ports plus 8090, all 13 containers
+  at their old uptimes, only our plist changed in LaunchAgents). A redeploy stopped and restarted
+  only our agent. A scripted round from one laptop (`henryxps`, Wi-Fi) with **both** scripted clients
+  on that laptop at 100 ms: three bounces, `delta_ms` 99.291, 100.393, 99.050; P2's 141 held
+  messages were held min 100.002, median 100.070, max 101.984 ms. Run `20261201-220600-525f`, CSVs in
+  `logs/homelab/` locally and `~/bankshot/logs/` on the Mac.
+- Note: two gaps are under 100 ms because each confirmation also crosses Wi-Fi back to the server,
+  and P1's trip took slightly longer those times. That is the return-path jitter the plan's §7
+  analysis needs to discuss.
+- Not yet done: two physical laptops, real browsers, camera. Still UNVERIFIED for every assumption.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
