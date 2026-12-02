@@ -118,6 +118,9 @@ the queue really held it.
 
 ## Develop
 
+Changing the browser client? Read `docs/CLIENT_GUIDE.md` first: the rules the timing measurement
+depends on, the framework evaluation, and the client workflow. Coding agents start at `AGENTS.md`.
+
 ```sh
 go test -race ./...        # unit + WebSocket integration tests
 go build -o bankshot .     # single binary with the client built in
