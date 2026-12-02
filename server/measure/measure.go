@@ -21,12 +21,17 @@ type Key struct {
 type Row struct {
 	Key
 	DelayMs      int
+	MapID        string // map the round was played on; "" when no map pool is loaded
 	P1, P2       time.Duration
 	HasP1, HasP2 bool
 }
 
-// Header is the CSV column order.
-var Header = []string{"run_id", "round_id", "bounce_id", "delay_ms", "p1_ack_ms", "p2_ack_ms", "delta_ms", "status"}
+// HeaderV1 is the column order before maps (Dec 1). Old logs still use it.
+var HeaderV1 = []string{"run_id", "round_id", "bounce_id", "delay_ms", "p1_ack_ms", "p2_ack_ms", "delta_ms", "status"}
+
+// Header is the CSV column order: HeaderV1 plus the round's map, added at the
+// end so the earlier columns keep their positions.
+var Header = append(slices.Clone(HeaderV1), "map_id")
 
 // Status is complete, missing_p1, missing_p2 or missing_both.
 func (r Row) Status() string {
@@ -55,7 +60,7 @@ func (r Row) Record() []string {
 		delta = millis(r.P2 - r.P1) // positive: P2's reply arrived later
 	}
 	return []string{r.RunID, strconv.Itoa(r.RoundID), strconv.Itoa(r.BounceID), strconv.Itoa(r.DelayMs),
-		p1, p2, delta, r.Status()}
+		p1, p2, delta, r.Status(), r.MapID}
 }
 
 // millis formats d in milliseconds with three decimal places. The full
@@ -85,12 +90,12 @@ func NewLog(sink Sink) *Log {
 }
 
 // Open creates the pending row for a bounce the simulation generated at time
-// at, latching the P2 delay in force.
-func (l *Log) Open(k Key, delayMs int, at time.Duration) {
+// at, latching the P2 delay and the map in force.
+func (l *Log) Open(k Key, delayMs int, mapID string, at time.Duration) {
 	if _, ok := l.pending[k]; ok {
 		return
 	}
-	l.pending[k] = &pendingRow{Row: Row{Key: k, DelayMs: delayMs}, openedAt: at}
+	l.pending[k] = &pendingRow{Row: Row{Key: k, DelayMs: delayMs, MapID: mapID}, openedAt: at}
 }
 
 // Expire writes every pending row opened at least maxAge before now, as it

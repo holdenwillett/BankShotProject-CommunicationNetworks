@@ -30,11 +30,11 @@ func TestCSVWriterOneFilePerRunHeaderOnce(t *testing.T) {
 	}
 
 	header := strings.Join(Header, ",")
-	wantA := header + "\nrun-a,1,1,0,1.000,3.000,2.000,complete\nrun-a,1,2,0,2.000,,,missing_p2\n"
+	wantA := header + "\nrun-a,1,1,0,1.000,3.000,2.000,complete,\nrun-a,1,2,0,2.000,,,missing_p2,\n"
 	if got := readFile(t, Path(dir, "run-a")); got != wantA {
 		t.Errorf("run-a.csv =\n%s\nwant\n%s", got, wantA)
 	}
-	wantB := header + "\nrun-b,1,1,200,,,,missing_both\n"
+	wantB := header + "\nrun-b,1,1,200,,,,missing_both,\n"
 	if got := readFile(t, Path(dir, "run-b")); got != wantB {
 		t.Errorf("run-b.csv =\n%s\nwant\n%s", got, wantB)
 	}

@@ -76,7 +76,7 @@ rehearse the hand-in.
 
 ```sh
 make homelab-fetch      # copy the homelab's CSVs to logs/homelab/
-make summary            # or: go run ./cmd/summarize [-run RUN_ID] FILE.csv|DIR ...
+make summary            # or: go run ./cmd/summarize [-run RUN_ID] [-map MAP_ID] FILE.csv|DIR ...
 ```
 
 This prints Markdown tables to paste into the report: per P2 delay, complete/attempted bounces,
@@ -91,6 +91,7 @@ bounce row that appears in two files counts once. `-run` limits the tables to on
 | `-addr` | `:8080` | listen address |
 | `-logdir` | `logs` | where `<runId>.csv` timing logs go |
 | `-public` | (built in) | serve the browser client from a folder, e.g. `-public ./public` while editing it |
+| `-map` | `open-table` | the map until the host changes it: a map ID from `public/maps.json`, or `random` for a new random map each round |
 | `-debug` | `false` | also write `logs/delivery-<start>.csv`: enqueue, release and write time of every message sent, to check the P2 hold |
 | `-test-shell` | `false` | place one demo shell (owned by P1) at round start so a bounce happens without firing; it can hit a tank |
 
@@ -101,10 +102,11 @@ Add `?debug` to the page URL for the timing panel. `?fixture` runs the client of
 One file per run, `logs/<runId>.csv`, one row per bounce:
 
 ```
-run_id,round_id,bounce_id,delay_ms,p1_ack_ms,p2_ack_ms,delta_ms,status
-20261201-213646-627d,1,1,0,3084.284,3084.627,0.343,complete
+run_id,round_id,bounce_id,delay_ms,p1_ack_ms,p2_ack_ms,delta_ms,status,map_id
+20261202-134334-e4df,1,1,0,1551.789,1551.805,0.017,complete,center-block
 ```
 
+`map_id` is the map the round was played on (logs from before Dec 2 have no such column).
 `p1_ack_ms` and `p2_ack_ms` are when each browser's `bounceDrawn` reached the server, in ms since the
 server started. `delta_ms` is `p2 − p1`; positive means P2 confirmed later. A row whose player never
 confirmed within 5 s (or who left, or when the server stopped) shows `missing_p1`, `missing_p2` or
@@ -114,7 +116,8 @@ With `-debug`, `delivery-<start>.csv` has one row per message sent: `hold_ms` is
 asked for (the round's delay for P2's gameplay messages, otherwise 0) and `actual_hold_ms` is how long
 the queue really held it.
 
-(That sample row comes from a scripted smoke test on one machine, not from two laptops.)
+(That sample row comes from a scripted smoke test on one machine, not from two laptops: a shell
+bouncing off the center block's face.)
 
 ## Develop
 

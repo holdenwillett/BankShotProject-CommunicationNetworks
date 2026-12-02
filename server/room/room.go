@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"time"
 
 	"bankshot/server/game"
+	"bankshot/server/maps"
 	"bankshot/server/measure"
 	"bankshot/server/proto"
 )
@@ -43,6 +45,14 @@ type Config struct {
 	Logf          func(format string, args ...any)
 	Clock         func() time.Duration // server clock; nil: time since New
 	RowTimeout    time.Duration        // finalize unconfirmed rows this old; 0: never
+
+	// Maps is the map pool; nil plays the open arena and sends no map.
+	Maps *maps.Pool
+	// DefaultMap is the first nextMap: a map ID, or proto.MapRandom for a
+	// random map each round. Required with Maps.
+	DefaultMap string
+	// Rand picks random maps; nil seeds one from the clock.
+	Rand *rand.Rand
 }
 
 // Seat IDs. Index 0 of Room.seats is always P1, the host.
@@ -71,6 +81,9 @@ type Room struct {
 	phase       string // proto.RoomWaiting / RoomPlaying / RoomFinished
 	nextDelay   int    // host's selection for the next round
 	activeDelay int    // latched at round start
+	nextMap     string // host's selection: a map ID or proto.MapRandom ("" without a pool)
+	activeMap   string // the round's map ID ("" without a pool)
+	lastMapID   string // previous round's map, never repeated by a random pick
 	tick        int64
 	world       *game.World
 }
@@ -89,6 +102,16 @@ func New(cfg Config, log *measure.Log) (*Room, error) {
 		return nil, fmt.Errorf("room: RowTimeout must not be negative, got %v", cfg.RowTimeout)
 	case log == nil:
 		return nil, errors.New("room: a timing log is required")
+	case cfg.Maps == nil && cfg.DefaultMap != "":
+		return nil, fmt.Errorf("room: DefaultMap %q needs a map pool", cfg.DefaultMap)
+	case cfg.Maps != nil && cfg.DefaultMap == "":
+		return nil, fmt.Errorf("room: DefaultMap is required with a map pool (a map ID or %q)", proto.MapRandom)
+	case cfg.Maps != nil && !validMapChoice(cfg.Maps, cfg.DefaultMap):
+		return nil, fmt.Errorf("room: DefaultMap %q is not in the map pool", cfg.DefaultMap)
+	}
+	if cfg.Rand == nil {
+		now := uint64(time.Now().UnixNano())
+		cfg.Rand = rand.New(rand.NewPCG(now, now>>32|1))
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -97,7 +120,7 @@ func New(cfg Config, log *measure.Log) (*Room, error) {
 		start := time.Now()
 		cfg.Clock = func() time.Duration { return time.Since(start) }
 	}
-	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate)}
+	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate), nextMap: cfg.DefaultMap}
 	r.newRun()
 	return r, nil
 }
@@ -150,7 +173,7 @@ func (r *Room) Join(c Client) {
 	r.seats[i] = c
 	id := seatIDs[i]
 	c.Send(mustJSON(proto.Welcome{Type: proto.TypeWelcome, PlayerID: id, Host: i == 0,
-		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay}), 0)
+		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay, NextMap: r.nextMap}), 0)
 	r.cfg.Logf("run %s: %s joined", r.runID, id)
 	if r.seats[0] != nil && r.seats[1] != nil {
 		r.startRound()
@@ -185,7 +208,44 @@ func (r *Room) Leave(c Client) {
 // P2's queue still keeps it behind any gameplay message held before it.
 func (r *Room) sendLobby(i int, message string) {
 	r.seats[i].Send(mustJSON(proto.Lobby{Type: proto.TypeLobby, Room: r.phase, NextDelay: r.nextDelay,
-		PlayerID: seatIDs[i], Host: i == 0, RunID: r.runID, Message: message}), 0)
+		PlayerID: seatIDs[i], Host: i == 0, RunID: r.runID, NextMap: r.nextMap, Message: message}), 0)
+}
+
+// validMapChoice reports whether id is a map in pool or proto.MapRandom.
+func validMapChoice(pool *maps.Pool, id string) bool {
+	if id == proto.MapRandom {
+		return true
+	}
+	_, ok := pool.ByID(id)
+	return ok
+}
+
+// setMap changes the next round's map, like setDelay: only the host, only
+// between rounds, only a map in the pool or "random". An accepted choice is
+// echoed to both players; a refused one is answered to the sender.
+func (r *Room) setMap(seat int, mapID string) {
+	var why string
+	switch {
+	case r.cfg.Maps == nil:
+		why = "No maps are loaded on this server."
+	case seat != 0:
+		why = "Only the host can change the map."
+	case r.phase == proto.RoomPlaying:
+		why = "The map can only change between rounds."
+	case !validMapChoice(r.cfg.Maps, mapID):
+		why = fmt.Sprintf("%q is not a map on this server.", mapID)
+	default:
+		r.nextMap = mapID
+		r.cfg.Logf("run %s: next map set to %s", r.runID, mapID)
+		for i, s := range r.seats {
+			if s != nil {
+				r.sendLobby(i, "")
+			}
+		}
+		return
+	}
+	r.cfg.Logf("run %s: setMap %q from %s refused: %s", r.runID, mapID, seatIDs[seat], why)
+	r.sendLobby(seat, why)
 }
 
 // setDelay changes the next round's P2 delay. Only the host may, only between
@@ -245,6 +305,8 @@ func (r *Room) Handle(c Client, data []byte, at time.Duration) {
 		r.restart(i, in)
 	case proto.TypeSetDelay:
 		r.setDelay(i, in.DelayMs)
+	case proto.TypeSetMap:
+		r.setMap(i, in.MapID)
 	default:
 		r.cfg.Logf("%s sent unknown message type %q", id, in.Type)
 	}
@@ -295,7 +357,8 @@ func (r *Room) Tick() {
 	ev := r.world.Step(r.dt)
 	for _, b := range ev.Bounces {
 		r.bounceID++
-		r.log.Open(measure.Key{RunID: r.runID, RoundID: r.roundID, BounceID: r.bounceID}, r.activeDelay, r.cfg.Clock())
+		r.log.Open(measure.Key{RunID: r.runID, RoundID: r.roundID, BounceID: r.bounceID}, r.activeDelay, r.activeMap,
+			r.cfg.Clock())
 		r.broadcast(proto.Bounce{Type: proto.TypeBounce, Common: r.common(), BounceID: r.bounceID,
 			ShellID: b.ShellID, X: proto.R2(b.X), Y: proto.R2(b.Y), VX: proto.R2(b.VX), VY: proto.R2(b.VY)})
 	}
@@ -329,16 +392,45 @@ func (r *Room) startRound() {
 	r.activeDelay = r.nextDelay
 	r.phase = proto.RoomPlaying
 	r.tick = 0
-	r.world = game.NewWorld(r.cfg.Game, game.Layout{}) // maps chunk M2 passes the round's map
+	var layout game.Layout
+	var info *proto.MapInfo
+	r.activeMap = ""
+	if m, ok := r.chooseMap(); ok {
+		layout, info = m.Layout(), mapInfo(m)
+		r.activeMap, r.lastMapID = m.ID, m.ID
+	}
+	r.world = game.NewWorld(r.cfg.Game, layout)
 	if ts := r.cfg.TestShell; ts != nil {
 		r.world.AddShell(seatIDs[0], ts.X, ts.Y, ts.VX, ts.VY)
 	}
 	g := r.cfg.Game
 	r.broadcast(proto.Start{Type: proto.TypeStart, Common: r.common(),
 		Arena:  proto.Arena{Width: g.Width, Height: g.Height, TankRadius: g.TankRadius, ShellRadius: g.ShellRadius},
+		Map:    info,
 		Tanks:  r.tanks(),
 		Shells: r.shells()})
-	r.cfg.Logf("run %s: round %d started, P2 delay %d ms", r.runID, r.roundID, r.activeDelay)
+	r.cfg.Logf("run %s: round %d started, P2 delay %d ms, map %q", r.runID, r.roundID, r.activeDelay, r.activeMap)
+}
+
+// chooseMap resolves nextMap for the round about to start. ok is false
+// without a map pool.
+func (r *Room) chooseMap() (maps.Map, bool) {
+	if r.cfg.Maps == nil {
+		return maps.Map{}, false
+	}
+	if r.nextMap == proto.MapRandom {
+		return r.cfg.Maps.Pick(r.cfg.Rand, r.lastMapID), true
+	}
+	return r.cfg.Maps.ByID(r.nextMap) // validated when set
+}
+
+// mapInfo is m as sent in start. Obstacles is never nil, so it is sent as [].
+func mapInfo(m maps.Map) *proto.MapInfo {
+	obs := make([]proto.Obstacle, 0, len(m.Obstacles))
+	for _, o := range m.Obstacles {
+		obs = append(obs, proto.Obstacle{X: o.X, Y: o.Y, Length: o.Length, Width: o.Width, Rotation: o.Rotation})
+	}
+	return &proto.MapInfo{ID: m.ID, Name: m.Name, Surface: m.Surface, Obstacles: obs}
 }
 
 // common stamps the next sequence number. Call it once per gameplay message.

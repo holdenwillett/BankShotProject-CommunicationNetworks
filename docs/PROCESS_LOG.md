@@ -255,6 +255,23 @@ _No team test results recorded yet._
 - Also fixed: a flaky data race in the web tests' logger (test code only).
 - Not yet done: the server doesn't choose maps or send `start.map` yet. A17/A18 stay UNVERIFIED.
 
+### 2026-12-02: Maps live on the server (build only, not a test result)
+- Built by: Henry with Claude
+- What was built: each round's map comes from `nextMap`: `open-table` by default (`-map` flag), or
+  `random` (no immediate repeat). `start.map` carries `{id, name, surface, obstacles}`, and the tanks
+  start at the map's spawns. Props are live in the simulation. The host can lock a map between rounds
+  with `setMap`, echoed in `lobby.nextMap` like `setDelay`. The timing CSV gains a `map_id` column at
+  the end; `make summary` reads old and new logs and takes `-map` to summarize one map.
+- What Claude checked: `go test -race ./...` passes, including 30 random rounds with no repeat, a
+  map lock held across rematches, and every `setMap` refusal. Real binary on one machine with
+  `-map center-block` and scripted clients: both got `start.map` for the center block; P1's shell
+  bounced off the prop's face at (415, 270), came back and knocked P1 out on both screens; the CSV
+  row ended `...,complete,center-block`. A bad `-map` value stops the server at startup.
+- For Holden: a host map selector (send `setMap`, show `nextMap`). Until then the server's `-map`
+  flag sets the map for a whole session.
+- Status: A15 (one map for all three delays) is now possible by default. A17 and A18 stay UNVERIFIED
+  until checked in two browsers.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.

@@ -22,11 +22,11 @@ All messages are JSON text frames on one WebSocket per browser, opened at
 
 | type | fields | client behavior |
 |---|---|---|
-| `welcome` | `playerId`, `host` (bool), `runId`, `room` (`waiting`/`playing`/`finished`), `nextDelay` | Sets seat and host flag. A new `runId` clears all old round state, cues and confirmations. |
-| `lobby` | `room`, `nextDelay`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay` and to announce host promotion. |
+| `welcome` | `playerId`, `host` (bool), `runId`, `room` (`waiting`/`playing`/`finished`), `nextDelay`, `nextMap` | Sets seat and host flag. A new `runId` clears all old round state, cues and confirmations. |
+| `lobby` | `room`, `nextDelay`, `nextMap`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay` or `setMap` and to announce host promotion. |
 | `full` | `message` | Shows the message; the client does not take a seat. The server then closes that connection normally. |
 | `error` | `message` | Shows the message. |
-| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `tanks`, `shells` | Begins a round. Clears the winner and held-input state. Re-sends any keys still held. |
+| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `map` `{id,name,surface,obstacles}`, `tanks`, `shells` | Begins a round. Clears the winner and held-input state. Re-sends any keys still held. |
 | `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells` | Replaces tank and shell positions. No interpolation or prediction. |
 | `bounce` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `bounceId`, `shellId`, `x`, `y`, `vx`, `vy` | Queues a cue. `x,y` = **shell center at the moment of contact**. `vx,vy` = outgoing velocity. |
 | `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result. Undrawn cues are still drawn and confirmed. |
@@ -38,27 +38,25 @@ Tank: `{ id, x, y, heading, alive }`. Shell: `{ id, x, y, vx, vy, owner }`.
 never overtake an earlier held `end`. `welcome` and `full` are sent at once. Nothing from the browser
 is held.
 
-**Random map each round (decided by Holden, Dec 2; the server does not send it yet).**
-- **Pool:** exactly five prepared maps, defined once in `public/maps.json`: `open-table` (wood, no
-  props), `center-block` (tile), `twin-bars` (wood), `four-pillars` (tile), `offset-walls` (wood).
-  Because the Go binary embeds `public/`, the server can read the same file, so there is one source of
-  truth for geometry.
-- **Selection (server):** every round, including each host Restart, the server picks one map
-  uniformly at random from the pool. Suggested: never the same map twice in a row, since the UI plan
-  asks to avoid immediate repeats. The server places the tanks at that map's `spawns`.
-- **On the wire:** `start` carries `map`:
-  `{ id, name, surface, obstacles: [{ x, y, length, width, rotation }] }`. `surface` is `"wood"` or
-  `"tile"` (`"rug"` is drawable too). Each obstacle is a solid box centered at `x,y`, `length` along its
-  `rotation` (radians, same convention as heading) and `width` across it. All five maps use
-  `rotation: 0`, so the server only needs axis-aligned boxes.
-- **Physics (server):** shells bounce off box edges with the same `bounce` message (contact point =
-  shell center at contact, one bounce ID per contact), and tanks can't drive into boxes. The client
-  draws each box edge exactly on these bounds, so the server's collision shape must match them.
-- **Client fallback:** until the server sends `map`, the client picks only the surface from `roundId`
-  (both screens agree because they share the round) and draws no obstacles.
-- **Open for Henry: a host lock for the evidence runs.** The plan's experiment needs the same map at
-  0, 100 and 200 ms, but a random map each round breaks that. Suggested: the host can lock the current
-  map (e.g. `setMap { mapId }` / `"random"`, echoed in `lobby` like `setDelay`).
+**Maps (server side built Dec 2).**
+- **Pool:** the maps in `public/maps.json` (Holden's five: `open-table`, `center-block`, `twin-bars`,
+  `four-pillars`, `offset-walls`). The server reads the same file the browser draws from and refuses to
+  start if any map breaks the geometry rules (props inside the arena, tank-sized gaps, clear spawns).
+- **Choice (decided by Henry, Dec 2):** `nextMap` is a map ID or `"random"`. The server starts with
+  `-map` (default `open-table`), so evidence runs stay on one map unless the host opts in. With
+  `"random"`, every round, including each Restart, gets a uniformly random map, never the same one
+  twice in a row. `nextMap` is omitted when the server has no map pool.
+- **On the wire:** every `start` carries `map` = `{ id, name, surface, obstacles: [{ x, y, length,
+  width, rotation }] }`, and the tanks start at that map's `spawns`. `obstacles` is always an array
+  (`[]` on `open-table`). Each obstacle is a solid box centered at `x,y`, `length` along x and `width`
+  along y; `rotation` is always 0.
+- **Physics:** a shell bounces off a prop with the same `bounce` message as a wall, one bounce ID per
+  contact. `x,y` is the shell center at contact: on a flat face that is 5 units (the shell radius) out
+  from the face; at a corner the prop is treated as rounded, so the shell reflects about the corner's
+  normal. A shell sliding along a face or grazing a corner tangentially does not bounce. Tanks cannot
+  drive into props; they slide along faces and around corners. A barrel inside a prop knocks out its
+  shooter, as with walls.
+- **Lock:** `setMap { mapId }` (below). The timing CSV records each bounce's map in `map_id`.
 
 **Seats and runs.** The first browser is P1 (host), the second P2. When either leaves, the round is
 cancelled and the survivor becomes P1/host. It gets a `lobby` with a **new `runId`** before any
@@ -72,7 +70,8 @@ new `runId` keeps old rounds from looking stale.
 | `input` | `roundId`, `drive` (−1/0/1), `turn` (−1/0/1) | When the held W/S/A/D state changes, on focus loss (zeros), and right after `start` if keys are held. |
 | `fire` | `roundId` | Once per Space press (key repeat ignored). |
 | `setDelay` | `delayMs` (0/100/200) | Host changes the selector while waiting or finished. Accepted: both players get a `lobby` with the new `nextDelay`. Refused (guest, during play, value not offered): only the sender gets a `lobby` with the unchanged `nextDelay` and a `message`. |
-| `restart` | `roundId` (the finished round), `delayMs` | Host clicks Restart. The button disables itself until the next `start`/`lobby`. |
+| `restart` | `roundId` (the finished round), `delayMs` | Host clicks Restart. The button disables itself until the next `start`/`lobby`. The new round uses `nextMap`. |
+| `setMap` | `mapId` (a map ID or `"random"`) | Host chooses the next round's map while waiting or finished. Accepted: both players get a `lobby` with the new `nextMap`. Refused (guest, during play, unknown map, no map pool): only the sender gets a `lobby` with the unchanged `nextMap` and a `message`. No client control yet (Holden); until then use the server's `-map` flag. |
 | `bounceDrawn` | `runId`, `roundId`, `bounceId` | Once per cue, right after the animation frame that first draws it returns from its canvas calls. |
 
 The client sends no timestamps. The server supplies the player identity from the socket and the

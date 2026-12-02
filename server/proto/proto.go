@@ -30,7 +30,12 @@ const (
 	TypeSetDelay    = "setDelay"
 	TypeRestart     = "restart"
 	TypeBounceDrawn = "bounceDrawn"
+	TypeSetMap      = "setMap"
 )
+
+// MapRandom as nextMap / setMap.mapId: a random map each round, never the
+// same one twice in a row.
+const MapRandom = "random"
 
 // Arena is sent in start.
 type Arena struct {
@@ -67,6 +72,7 @@ type Welcome struct {
 	RunID     string `json:"runId"`
 	Room      string `json:"room"`
 	NextDelay int    `json:"nextDelay"`
+	NextMap   string `json:"nextMap,omitempty"` // map ID or "random"; omitted without a map pool
 }
 
 // Lobby updates lobby state, echoes setDelay, and announces host promotion.
@@ -78,6 +84,7 @@ type Lobby struct {
 	PlayerID  string `json:"playerId"`
 	Host      bool   `json:"host"`
 	RunID     string `json:"runId"`
+	NextMap   string `json:"nextMap,omitempty"` // map ID or "random"; omitted without a map pool
 	Message   string `json:"message,omitempty"`
 }
 
@@ -96,13 +103,31 @@ type Common struct {
 	DelayMs int    `json:"delayMs"`
 }
 
+// Obstacle is a solid box on the map, as in public/maps.json.
+type Obstacle struct {
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Length   float64 `json:"length"`
+	Width    float64 `json:"width"`
+	Rotation float64 `json:"rotation"`
+}
+
+// MapInfo is the round's map in start. Obstacles is never null.
+type MapInfo struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Surface   string     `json:"surface"`
+	Obstacles []Obstacle `json:"obstacles"`
+}
+
 // Start begins a round.
 type Start struct {
 	Type string `json:"type"`
 	Common
-	Arena  Arena   `json:"arena"`
-	Tanks  []Tank  `json:"tanks"`
-	Shells []Shell `json:"shells"`
+	Arena  Arena    `json:"arena"`
+	Map    *MapInfo `json:"map,omitempty"`
+	Tanks  []Tank   `json:"tanks"`
+	Shells []Shell  `json:"shells"`
 }
 
 // State is a periodic snapshot.
@@ -155,6 +180,7 @@ type Inbound struct {
 	DelayMs  int    `json:"delayMs"`
 	RunID    string `json:"runId"`
 	BounceID int    `json:"bounceId"`
+	MapID    string `json:"mapId"`
 }
 
 // R2 rounds to 2 decimals so captured frames stay short and readable.

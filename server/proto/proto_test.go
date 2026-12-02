@@ -21,6 +21,20 @@ func TestOutboundJSONMatchesClient(t *testing.T) {
 			`{"type":"lobby","room":"waiting","nextDelay":200,"playerId":"P1","host":true,"runId":"run-b","message":"Opponent left."}`},
 		{"lobby guest without message", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P2", Host: false, RunID: "run-a"},
 			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P2","host":false,"runId":"run-a"}`},
+		{"welcome with a map choice", Welcome{Type: TypeWelcome, PlayerID: "P2", RunID: "run-a", Room: RoomWaiting, NextDelay: 100, NextMap: "open-table"},
+			`{"type":"welcome","playerId":"P2","host":false,"runId":"run-a","room":"waiting","nextDelay":100,"nextMap":"open-table"}`},
+		{"lobby with a map choice", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P1", Host: true, RunID: "run-a", NextMap: MapRandom},
+			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P1","host":true,"runId":"run-a","nextMap":"random"}`},
+		{"start with a map", Start{Type: TypeStart, Common: common,
+			Arena: Arena{Width: 960, Height: 540, TankRadius: 18, ShellRadius: 5},
+			Map: &MapInfo{ID: "twin-bars", Name: "Twin bars", Surface: "wood",
+				Obstacles: []Obstacle{{X: 480, Y: 150, Length: 220, Width: 26, Rotation: 0}}},
+			Tanks: []Tank{}, Shells: []Shell{}},
+			`{"type":"start","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
+				`"arena":{"width":960,"height":540,"tankRadius":18,"shellRadius":5},` +
+				`"map":{"id":"twin-bars","name":"Twin bars","surface":"wood",` +
+				`"obstacles":[{"x":480,"y":150,"length":220,"width":26,"rotation":0}]},` +
+				`"tanks":[],"shells":[]}`},
 		{"full", Notice{Type: TypeFull, Message: "Room is full."},
 			`{"type":"full","message":"Room is full."}`},
 		{"start", Start{Type: TypeStart, Common: common,
@@ -69,6 +83,7 @@ func TestInboundDecodesClientMessages(t *testing.T) {
 		{`{"type":"fire","roundId":3}`, Inbound{Type: TypeFire, RoundID: 3}},
 		{`{"type":"setDelay","delayMs":200}`, Inbound{Type: TypeSetDelay, DelayMs: 200}},
 		{`{"type":"restart","roundId":3,"delayMs":100}`, Inbound{Type: TypeRestart, RoundID: 3, DelayMs: 100}},
+		{`{"type":"setMap","mapId":"four-pillars"}`, Inbound{Type: TypeSetMap, MapID: "four-pillars"}},
 		{`{"type":"bounceDrawn","runId":"run-a","roundId":3,"bounceId":12}`,
 			Inbound{Type: TypeBounceDrawn, RunID: "run-a", RoundID: 3, BounceID: 12}},
 	}

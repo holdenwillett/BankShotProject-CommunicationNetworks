@@ -27,6 +27,7 @@ import (
 
 	"bankshot/server/delivery"
 	"bankshot/server/game"
+	"bankshot/server/maps"
 	"bankshot/server/measure"
 	"bankshot/server/room"
 	"bankshot/server/web"
@@ -48,22 +49,29 @@ func main() {
 		"copy built into the binary (use ./public while editing the client)")
 	testShell := flag.Bool("test-shell", false, "place one demo shell (owned by P1) at round start so a bounce "+
 		"happens without firing; it can hit a tank like any other shell")
+	mapChoice := flag.String("map", "open-table", "map for the first round and after: a map ID from public/maps.json, "+
+		"or \"random\" for a random map each round (the host can change it between rounds)")
 	debug := flag.Bool("debug", false, "also write <logdir>/delivery-<start>.csv: enqueue, release and write "+
 		"times of every message sent, to check the P2 hold (plan §6, Process Log A5)")
 	flag.Parse()
 
 	log.SetPrefix("[bankshot] ")
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
-	if err := run(*addr, *logDir, *publicDir, *testShell, *debug); err != nil {
+	if err := run(*addr, *logDir, *publicDir, *mapChoice, *testShell, *debug); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(addr, logDir, publicDir string, testShell, debug bool) error {
+func run(addr, logDir, publicDir, mapChoice string, testShell, debug bool) error {
 	start := time.Now() // time.Since reads Go's monotonic clock
 	clock := func() time.Duration { return time.Since(start) }
 
 	static, err := staticFS(publicDir)
+	if err != nil {
+		return err
+	}
+	// The same maps.json the browser draws from, so prop edges agree.
+	pool, err := maps.Load(static, "maps.json", game.DefaultConfig())
 	if err != nil {
 		return err
 	}
@@ -99,6 +107,8 @@ func run(addr, logDir, publicDir string, testShell, debug bool) error {
 		Logf:          log.Printf,
 		Clock:         clock,
 		RowTimeout:    rowTimeout,
+		Maps:          pool,
+		DefaultMap:    mapChoice,
 	}
 	if testShell {
 		// Same opening shot as the offline fixture: a slight angle so the

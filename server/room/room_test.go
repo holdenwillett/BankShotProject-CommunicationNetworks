@@ -213,7 +213,7 @@ func TestBounceSentInSameTickAndBothAcksLogged(t *testing.T) {
 		t.Fatalf("rows = %d, want 1", len(s.rows))
 	}
 	got := s.rows[0].Record()
-	want := []string{"run-1", "1", "1", "0", "30.000", "40.000", "10.000", "complete"}
+	want := []string{"run-1", "1", "1", "0", "30.000", "40.000", "10.000", "complete", ""} // no map pool
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("row = %v, want %v", got, want)
 	}

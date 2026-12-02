@@ -60,16 +60,22 @@ type bounce struct {
 	deltaMs  float64
 }
 
+// Filter limits a report. Empty fields keep everything.
+type Filter struct {
+	RunID string // only this experiment run
+	MapID string // only timing rows from this map; logs from before maps have none
+}
+
 // Report accumulates CSV files. Use NewReport.
 type Report struct {
-	runID   string
+	filter  Filter
 	bounces map[measure.Key]bounce
 	holds   map[float64][]float64 // requested hold → actual holds
 }
 
-// NewReport returns an empty report. A non-empty runID keeps only that run.
-func NewReport(runID string) *Report {
-	return &Report{runID: runID, bounces: map[measure.Key]bounce{}, holds: map[float64][]float64{}}
+// NewReport returns an empty report keeping only rows that match f.
+func NewReport(f Filter) *Report {
+	return &Report{filter: f, bounces: map[measure.Key]bounce{}, holds: map[float64][]float64{}}
 }
 
 // Add reads one CSV, recognizing a timing or delivery log by its header.
@@ -83,6 +89,8 @@ func (r *Report) Add(name string, rd io.Reader) error {
 	case err != nil:
 		return fmt.Errorf("%s: %w", name, err)
 	case slices.Equal(header, measure.Header):
+		err = r.each(cr, r.addTiming)
+	case slices.Equal(header, measure.HeaderV1): // before maps: no map_id column
 		err = r.each(cr, r.addTiming)
 	case slices.Equal(header, delivery.DebugHeader):
 		err = r.each(cr, r.addDelivery)
@@ -112,9 +120,13 @@ func (r *Report) each(cr *csv.Reader, add func([]string) error) error {
 	}
 }
 
-// addTiming takes one row in measure.Header order.
+// addTiming takes one row in measure.Header or measure.HeaderV1 order.
 func (r *Report) addTiming(rec []string) error {
-	if r.runID != "" && rec[0] != r.runID {
+	mapID := ""
+	if len(rec) > 8 {
+		mapID = rec[8]
+	}
+	if (r.filter.RunID != "" && rec[0] != r.filter.RunID) || (r.filter.MapID != "" && mapID != r.filter.MapID) {
 		return nil
 	}
 	var p parser
@@ -134,7 +146,7 @@ func (r *Report) addTiming(rec []string) error {
 
 // addDelivery takes one row in delivery.DebugHeader order.
 func (r *Report) addDelivery(rec []string) error {
-	if r.runID != "" && rec[2] != r.runID {
+	if r.filter.RunID != "" && rec[2] != r.filter.RunID {
 		return nil
 	}
 	var p parser

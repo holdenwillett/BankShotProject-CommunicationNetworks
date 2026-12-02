@@ -46,6 +46,11 @@ func TestRun(t *testing.T) {
 			[]string{"| 0 ms |"}, []string{"Queue hold"}, ""},
 		{"-run keeps one experiment", []string{"-run", "run-b", dir}, 0,
 			[]string{"| 100 ms | 1 / 1"}, []string{"| 0 ms |"}, ""},
+		{"-map keeps one map (old files have none)", []string{"-map", "center-block", writeFiles(t, map[string]string{
+			"v2.csv": "run_id,round_id,bounce_id,delay_ms,p1_ack_ms,p2_ack_ms,delta_ms,status,map_id\n" +
+				"run-c,1,1,0,1,2,1,complete,open-table\nrun-c,2,2,200,1,202,201,complete,center-block\n",
+			"old.csv": timing,
+		})}, 0, []string{"| 200 ms | 1 / 1 |"}, []string{"| 0 ms |", "| 100 ms |"}, ""},
 		{"a missing file is an error", []string{filepath.Join(dir, "nope.csv")}, 1, nil, nil, "nope.csv"},
 		{"a non-log CSV is an error", []string{writeFiles(t, map[string]string{"x.csv": "a,b\n1,2\n"})}, 1, nil, nil,
 			"not a bankshot timing or delivery log"},

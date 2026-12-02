@@ -35,7 +35,7 @@ const deliveryA = deliveryHeader +
 
 func report(t *testing.T, runID string, files ...string) *Report {
 	t.Helper()
-	r := NewReport(runID)
+	r := NewReport(Filter{RunID: runID})
 	for i, f := range files {
 		if err := r.Add(string(rune('a'+i))+".csv", strings.NewReader(f)); err != nil {
 			t.Fatal(err)
@@ -149,7 +149,7 @@ func TestAddRejectsBadInput(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := NewReport("").Add("bad.csv", strings.NewReader(tt.in))
+			err := NewReport(Filter{}).Add("bad.csv", strings.NewReader(tt.in))
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "bad.csv") {
 				t.Errorf("Add() error = %v, want one naming bad.csv and containing %q", err, tt.wantErr)
 			}
@@ -196,10 +196,75 @@ func TestWriteMarkdownWithoutBaselineOrData(t *testing.T) {
 	}
 
 	b.Reset()
-	if err := NewReport("").WriteMarkdown(&b); err != nil {
+	if err := NewReport(Filter{}).WriteMarkdown(&b); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(b.String(), "No timing rows") {
 		t.Errorf("empty report printed\n%s", b.String())
+	}
+}
+
+// Logs written since maps (Dec 2) have a map_id column at the end.
+const timingV2Header = "run_id,round_id,bounce_id,delay_ms,p1_ack_ms,p2_ack_ms,delta_ms,status,map_id\n"
+
+const timingV2 = timingV2Header +
+	"run-m,1,1,0,10.000,11.000,1.000,complete,open-table\n" +
+	"run-m,1,2,0,20.000,23.000,3.000,complete,open-table\n" +
+	"run-m,2,3,100,30.000,131.000,101.000,complete,center-block\n" +
+	"run-m,2,4,100,40.000,,,missing_p2,center-block\n"
+
+func TestTimingFilesWithAndWithoutMaps(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter Filter
+		files  []string
+		want   []DelayRow
+	}{
+		{
+			name:  "new-format file alone",
+			files: []string{timingV2},
+			want: []DelayRow{
+				{DelayMs: 0, Attempted: 2, Complete: 2, Gap: Stats{N: 2, Min: 1, Median: 2, Max: 3}},
+				{DelayMs: 100, Attempted: 2, Complete: 1, Gap: Stats{N: 1, Min: 101, Median: 101, Max: 101}},
+			},
+		},
+		{
+			name:  "old and new formats together",
+			files: []string{timingB, timingV2},
+			want: []DelayRow{
+				{DelayMs: 0, Attempted: 2, Complete: 2, Gap: Stats{N: 2, Min: 1, Median: 2, Max: 3}},
+				{DelayMs: 100, Attempted: 2, Complete: 1, Gap: Stats{N: 1, Min: 101, Median: 101, Max: 101}},
+				{DelayMs: 200, Attempted: 2, Complete: 1, Gap: Stats{N: 1, Min: 205.5, Median: 205.5, Max: 205.5}},
+			},
+		},
+		{
+			name:   "one map only; old files have no map and drop out",
+			filter: Filter{MapID: "open-table"},
+			files:  []string{timingA, timingV2},
+			want: []DelayRow{
+				{DelayMs: 0, Attempted: 2, Complete: 2, Gap: Stats{N: 2, Min: 1, Median: 2, Max: 3}},
+			},
+		},
+		{
+			name:   "run and map together",
+			filter: Filter{RunID: "run-m", MapID: "center-block"},
+			files:  []string{timingV2},
+			want: []DelayRow{
+				{DelayMs: 100, Attempted: 2, Complete: 1, Gap: Stats{N: 1, Min: 101, Median: 101, Max: 101}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewReport(tt.filter)
+			for i, f := range tt.files {
+				if err := r.Add(string(rune('a'+i))+".csv", strings.NewReader(f)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := r.Timing(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Timing() =\n%+v\nwant\n%+v", got, tt.want)
+			}
+		})
 	}
 }

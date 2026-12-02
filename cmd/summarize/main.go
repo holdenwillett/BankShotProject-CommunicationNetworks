@@ -5,6 +5,7 @@
 //
 //	go run ./cmd/summarize logs/homelab                 # every .csv in a folder
 //	go run ./cmd/summarize -run 20261201-220600-525f logs/homelab
+//	go run ./cmd/summarize -map open-table logs/homelab
 //	go run ./cmd/summarize logs/a.csv logs/delivery-b.csv
 package main
 
@@ -24,8 +25,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("summarize", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	runID := fs.String("run", "", "only rows from this run ID")
+	mapID := fs.String("map", "", "only timing rows from this map (logs from before maps have none)")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: summarize [-run RUN_ID] FILE.csv|DIR ...")
+		fmt.Fprintln(stderr, "usage: summarize [-run RUN_ID] [-map MAP_ID] FILE.csv|DIR ...")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -41,7 +43,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "summarize:", err)
 		return 1
 	}
-	rep := analysis.NewReport(*runID)
+	rep := analysis.NewReport(analysis.Filter{RunID: *runID, MapID: *mapID})
 	for _, p := range paths {
 		if err := addFile(rep, p); err != nil {
 			fmt.Fprintln(stderr, "summarize:", err)
