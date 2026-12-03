@@ -8,10 +8,15 @@ package main
 // well (Process Log A17).
 
 import (
+	"io/fs"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"bankshot/server/game"
 	"bankshot/server/maps"
+	"bankshot/server/proto"
 )
 
 func TestMapPool(t *testing.T) {
@@ -47,5 +52,41 @@ func TestMapPool(t *testing.T) {
 	}
 	if len(open.Obstacles) != 0 || (open.Random != nil && open.Random.Count > 0) {
 		t.Errorf("open-table has props (%d fixed, random %+v); evidence runs need it empty", len(open.Obstacles), open.Random)
+	}
+}
+
+// The host's map selector in public/index.html sends its option values as
+// setMap's mapId, so they must be exactly the pool's IDs, in pool order, plus
+// "random" last. A map added to maps.json without a selector option (or the
+// other way round) fails here instead of in a refused setMap.
+func TestMapSelectMatchesPool(t *testing.T) {
+	static, err := staticFS("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := maps.Load(static, "maps.json", game.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := fs.ReadFile(static, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := regexp.MustCompile(`(?s)<select id="map-select">(.*?)</select>`).FindSubmatch(page)
+	if sel == nil {
+		t.Fatal(`index.html has no <select id="map-select"> for the host`)
+	}
+	type option struct{ value, label string }
+	var got []option
+	for _, m := range regexp.MustCompile(`<option value="([^"]*)">([^<]*)</option>`).FindAllSubmatch(sel[1], -1) {
+		got = append(got, option{string(m[1]), strings.TrimSpace(string(m[2]))})
+	}
+	var want []option
+	for _, m := range pool.Maps() {
+		want = append(want, option{m.ID, m.Name})
+	}
+	want = append(want, option{proto.MapRandom, "Random"})
+	if !slices.Equal(got, want) {
+		t.Errorf("map-select options\n got %v\nwant %v (maps.json order, then random)", got, want)
 	}
 }
