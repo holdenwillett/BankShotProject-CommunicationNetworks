@@ -7,7 +7,9 @@ package game
 
 import (
 	"math"
+	"math/rand/v2"
 	"slices"
+	"sort"
 )
 
 const (
@@ -23,12 +25,32 @@ const (
 )
 
 // Config holds the gameplay constants from docs/PROTOCOL.md. Times are seconds.
+// A zero BurstShots or MaxBounces switches that rule off.
 type Config struct {
 	Width, Height           float64
 	TankRadius, ShellRadius float64
 	TankSpeed, TurnRate     float64
 	ShellSpeed              float64
 	ShellLife, FireCooldown float64
+
+	// Holden, Dec 2: shots come in bursts, shells bounce a limited number of
+	// times, and power-ups (abilities.go) are used with E.
+	BurstShots int     // shots before a reload
+	ReloadTime float64 // reload after a burst; also how long a pause refills it
+	MaxBounces int     // bounces per shell; the next contact removes it
+	Hearts     int     // hits a tank takes before it is out; 0 means 1 (one hit ends the round)
+	MegaHearts int     // the mega power-up sets a tank's hearts to this
+
+	PickupRadius float64 // a tank collects a pickup within TankRadius + this
+	BoostFactor  float64 // speed power-up multiplier
+	BoostTime    float64
+	SprayShells  int
+	SpraySpread  float64 // radians from the barrel to each edge of the fan
+	MissileSpeed float64
+	BlastRadius  float64 // tank centers within this of an explosion are hit
+	CageTime     float64 // how long a wall power-up's cage stands
+	CageDelay    float64 // from caging to the turrets firing
+	TurretShots  int
 }
 
 // DefaultConfig returns the proposed constants (UNVERIFIED, tune on both laptops).
@@ -38,8 +60,17 @@ func DefaultConfig() Config {
 		TankRadius: 18, ShellRadius: 5,
 		TankSpeed: 140, TurnRate: 2.6,
 		ShellSpeed:   320,
-		ShellLife:    4,
+		ShellLife:    10,
 		FireCooldown: 0.4,
+
+		BurstShots: 3, ReloadTime: 2, MaxBounces: 3,
+		Hearts: 3, MegaHearts: 6,
+
+		PickupRadius: 14,
+		BoostFactor:  2, BoostTime: 6,
+		SprayShells: 5, SpraySpread: 20 * math.Pi / 180,
+		MissileSpeed: 260, BlastRadius: 70,
+		CageTime: 2.5, CageDelay: 0.4, TurretShots: 8,
 	}
 }
 
@@ -49,7 +80,12 @@ type Tank struct {
 	X, Y       float64
 	Heading    float64
 	Alive      bool
+	Power      string // held power-up kind, "" for none
+	Hearts     int    // hits left before the tank is out (Holden, Dec 2: 3; mega: 6)
 	lastFireAt float64
+	burst      int     // shots fired in the current burst
+	reloadAt   float64 // no firing before this time
+	boostUntil float64
 	drive      int // held input: -1 reverse, 0, 1 forward
 	turn       int // held input: -1 counter-clockwise, 0, 1 clockwise
 }
@@ -62,6 +98,9 @@ type Shell struct {
 	VX, VY  float64
 	BornAt  float64
 	Bounced bool
+	Bounces int
+	Missile bool // explodes on its first contact instead of bouncing
+	Turret  bool // fired by a wall power-up's turrets
 }
 
 // Bounce is a wall contact. X, Y is the shell center at contact; VX, VY is the
@@ -73,19 +112,23 @@ type Bounce struct {
 	VX, VY  float64
 }
 
-// Hit is a shell reaching a tank. At is seconds into the Step that found it.
+// Hit is a shell, blast or gauntlet reaching a tank. At is seconds into the
+// Step that found it. Kind is "" for a plain shell, else a Cause.
 type Hit struct {
 	ShellID int
 	Shooter string
 	Victim  string
 	At      float64
+	Kind    string
 }
 
-// Result ends a round. A draw has every field empty.
+// Result ends a round. A draw has every field empty. Cause is "" for a plain
+// shell hit, else CauseMissile, CauseGauntlet or CauseTurret.
 type Result struct {
 	Winner     string
 	Shooter    string
 	Eliminated string
+	Cause      string
 }
 
 // Events is what one Step produced. Result is set on the step that ends the
@@ -93,6 +136,7 @@ type Result struct {
 type Events struct {
 	Bounces []Bounce
 	Hits    []Hit
+	Effects []Effect
 	Result  *Result
 }
 
@@ -113,8 +157,9 @@ type Spawn struct {
 // Layout is a map's geometry. The zero value is the open arena with the
 // default spawns.
 type Layout struct {
-	Spawns []Spawn
-	Boxes  []Box
+	Spawns  []Spawn
+	Boxes   []Box
+	Pickups []Pickup // power-ups on the field at round start; IDs are assigned
 }
 
 // DefaultSpawns are P1 and P2's places when a layout names none.
@@ -125,27 +170,41 @@ var DefaultSpawns = []Spawn{
 
 // World is the simulation state of one round.
 type World struct {
-	Cfg    Config
-	Time   float64
-	Tanks  []*Tank
-	Shells []*Shell
-	Boxes  []Box
+	Cfg     Config
+	Time    float64
+	Tanks   []*Tank
+	Shells  []*Shell
+	Boxes   []Box // the map's props plus any cage walls standing
+	Pickups []Pickup
+	// Rand chooses gauntlet victims and wall targets; nil uses a fixed seed.
+	Rand *rand.Rand
 
-	nextShellID int
-	result      *Result
+	props        []Box // the map's props alone
+	cages        []*cage
+	pendingHits  []Hit    // from Use, resolved by the next Step
+	pendingFX    []Effect // from Use, reported by the next Step
+	nextShellID  int
+	nextPickupID int
+	result       *Result
 }
 
-// NewWorld builds a round on layout: its props, and P1 and P2 at its spawns
-// (DefaultSpawns when it has none).
+// NewWorld builds a round on layout: its props, pickups, and P1 and P2 at its
+// spawns (DefaultSpawns when it has none).
 func NewWorld(cfg Config, layout Layout) *World {
 	spawns := layout.Spawns
 	if len(spawns) == 0 {
 		spawns = DefaultSpawns
 	}
-	w := &World{Cfg: cfg, Boxes: slices.Clone(layout.Boxes)}
+	w := &World{Cfg: cfg, props: slices.Clone(layout.Boxes)}
+	w.Boxes = slices.Clone(w.props)
 	for _, sp := range spawns {
 		w.Tanks = append(w.Tanks, &Tank{ID: sp.ID, X: sp.X, Y: sp.Y, Heading: sp.Heading, Alive: true,
-			lastFireAt: math.Inf(-1)})
+			Hearts: max(cfg.Hearts, 1), lastFireAt: math.Inf(-1)})
+	}
+	for _, p := range layout.Pickups {
+		w.nextPickupID++
+		p.ID = w.nextPickupID
+		w.Pickups = append(w.Pickups, p)
 	}
 	return w
 }
@@ -179,16 +238,35 @@ func (w *World) AddShell(owner string, x, y, vx, vy float64) *Shell {
 	return s
 }
 
-// Fire spawns a shell just beyond the barrel of tank id, respecting the cooldown.
+// Fire spawns a shell just beyond the barrel of tank id, respecting the
+// per-shot cooldown and the burst: after BurstShots shots the tank reloads
+// for ReloadTime, and a pause of ReloadTime refills the burst.
 func (w *World) Fire(id string) (*Shell, bool) {
 	t := w.Tank(id)
-	if t == nil || !t.Alive || w.Over() || w.Time-t.lastFireAt < w.Cfg.FireCooldown-timeEps {
+	c := w.Cfg
+	if t == nil || !t.Alive || w.Over() || w.Time-t.lastFireAt < c.FireCooldown-timeEps ||
+		w.Time < t.reloadAt-timeEps {
 		return nil, false
 	}
+	if w.Time-t.lastFireAt >= c.ReloadTime-timeEps {
+		t.burst = 0
+	}
 	t.lastFireAt = w.Time
+	if c.BurstShots > 0 {
+		t.burst++
+		if t.burst >= c.BurstShots {
+			t.burst = 0
+			t.reloadAt = w.Time + c.ReloadTime
+		}
+	}
+	return w.spawnShell(t, t.Heading, c.ShellSpeed), true
+}
+
+// spawnShell launches a shell from t's barrel along angle at speed.
+func (w *World) spawnShell(t *Tank, angle, speed float64) *Shell {
 	c := w.Cfg
 	d := c.TankRadius + c.ShellRadius + barrelGap
-	cos, sin := math.Cos(t.Heading), math.Sin(t.Heading)
+	cos, sin := math.Cos(angle), math.Sin(angle)
 	// A barrel inside a prop: the shell starts where its center first touches
 	// the prop along the barrel, so its first Step bounces it straight back
 	// (the same rule as firing point-blank into a wall).
@@ -199,34 +277,39 @@ func (w *World) Fire(id string) (*Shell, bool) {
 	// shell's first Step registers the immediate wall contact.
 	x := clamp(t.X+cos*d, c.ShellRadius, c.Width-c.ShellRadius)
 	y := clamp(t.Y+sin*d, c.ShellRadius, c.Height-c.ShellRadius)
-	return w.AddShell(id, x, y, cos*c.ShellSpeed, sin*c.ShellSpeed), true
+	return w.AddShell(t.ID, x, y, cos*speed, sin*speed)
 }
 
-// Step advances the world by dt seconds. Tanks move first; then each shell
-// is swept along its path, bouncing off walls and stopping at the first tank
-// it reaches. Tanks hit during the step are eliminated only after every shell
-// has moved, so two tanks hit in the same step is a draw.
+// Step advances the world by dt seconds. Effects and hits from Use since the
+// last step come first, then cages (abilities.go); then tanks move and collect
+// pickups; then each shell is swept along its path, bouncing off walls and
+// props and stopping at the first tank it reaches. Tanks hit during the step
+// are eliminated only after every shell has moved, so two tanks hit in the
+// same step is a draw.
 func (w *World) Step(dt float64) Events {
 	if w.Over() {
 		return Events{}
 	}
 	w.Time += dt
-	w.moveTanks(dt)
-
 	var ev Events
+	ev.Effects, w.pendingFX = append(ev.Effects, w.pendingFX...), nil
+	ev.Hits, w.pendingHits = append(ev.Hits, w.pendingHits...), nil
+	w.updateCages(&ev)
+	w.moveTanks(dt)
+	w.collectPickups(&ev)
+
 	spent := make(map[*Shell]bool)
 	for _, s := range w.Shells {
-		var hit *Hit
-		ev.Bounces, hit = w.moveShell(s, dt, ev.Bounces)
-		if hit != nil {
-			ev.Hits = append(ev.Hits, *hit)
+		if w.moveShell(s, dt, &ev) {
 			spent[s] = true
 		}
 	}
 	w.removeShells(spent)
 	if len(ev.Hits) > 0 {
-		w.result = w.resolve(ev.Hits)
-		ev.Result = w.result
+		if res := w.resolve(ev.Hits, &ev); res != nil {
+			w.result = res
+			ev.Result = res
+		}
 	}
 	return ev
 }
@@ -240,7 +323,11 @@ func (w *World) moveTanks(dt float64) {
 			continue
 		}
 		t.Heading += float64(t.turn) * c.TurnRate * dt
-		d := float64(t.drive) * c.TankSpeed * dt
+		speed := c.TankSpeed
+		if w.Time <= t.boostUntil+timeEps && c.BoostFactor > 0 {
+			speed *= c.BoostFactor
+		}
+		d := float64(t.drive) * speed * dt
 		if d == 0 {
 			continue
 		}
@@ -286,8 +373,10 @@ func (w *World) unblock(t *Tank, x, y float64) (float64, float64) {
 
 // moveShell sweeps s through dt seconds. At each contact along the path it
 // either reflects off a wall or prop and spends the remaining time, or stops at
-// a tank and returns the hit. Bounces are appended to out.
-func (w *World) moveShell(s *Shell, dt float64, out []Bounce) ([]Bounce, *Hit) {
+// a tank and records the hit. A missile explodes at its first contact instead,
+// and a shell that has used its MaxBounces is removed at its next contact.
+// Bounces, hits and effects go into ev. It reports whether s is spent.
+func (w *World) moveShell(s *Shell, dt float64, ev *Events) bool {
 	r := w.Cfg.ShellRadius
 	minX, maxX := r, w.Cfg.Width-r
 	minY, maxY := r, w.Cfg.Height-r
@@ -308,10 +397,33 @@ func (w *World) moveShell(s *Shell, dt float64, out []Bounce) ([]Bounce, *Hit) {
 		if tank, tTank := w.firstTankContact(s); tank != nil && tTank <= t && tTank <= remaining {
 			s.X += s.VX * tTank
 			s.Y += s.VY * tTank
-			return out, &Hit{ShellID: s.ID, Shooter: s.Owner, Victim: tank.ID, At: elapsed + tTank}
+			if s.Missile {
+				w.explode(s, elapsed+tTank, ev)
+				return true
+			}
+			kind := ""
+			if s.Turret {
+				kind = CauseTurret
+			}
+			ev.Hits = append(ev.Hits, Hit{ShellID: s.ID, Shooter: s.Owner, Victim: tank.ID, At: elapsed + tTank, Kind: kind})
+			return true
 		}
 		if t > remaining {
 			break
+		}
+		if s.Missile || (w.Cfg.MaxBounces > 0 && s.Bounces >= w.Cfg.MaxBounces) {
+			// Move to the contact point: a missile explodes there; a shell out
+			// of bounces simply disappears (no bounce message).
+			if tProp <= t+cornerEps {
+				s.X, s.Y = prop.x, prop.y
+			} else {
+				s.X += s.VX * t
+				s.Y += s.VY * t
+			}
+			if s.Missile {
+				w.explode(s, elapsed+t, ev)
+			}
+			return true
 		}
 		// Every surface touched at this moment counts as one bounce: a wall
 		// corner, or the crease where a prop meets a wall.
@@ -335,13 +447,14 @@ func (w *World) moveShell(s *Shell, dt float64, out []Bounce) ([]Bounce, *Hit) {
 		}
 		// From here on the shooter is a valid target, even within this step.
 		s.Bounced = true
-		out = append(out, Bounce{ShellID: s.ID, Owner: s.Owner, X: s.X, Y: s.Y, VX: s.VX, VY: s.VY})
+		s.Bounces++
+		ev.Bounces = append(ev.Bounces, Bounce{ShellID: s.ID, Owner: s.Owner, X: s.X, Y: s.Y, VX: s.VX, VY: s.VY})
 		elapsed += t
 	}
 	remaining := dt - elapsed
 	s.X += s.VX * remaining
 	s.Y += s.VY * remaining
-	return out, nil
+	return false
 }
 
 // firstTankContact returns the eligible tank s reaches first along its
@@ -382,28 +495,56 @@ func contactTime(dx, dy, vx, vy, rad float64) (float64, bool) {
 	return (-b - math.Sqrt(disc)) / a, true
 }
 
-// resolve turns a step's hits into the round result and eliminates the
-// victims. Both tanks hit in one step is a draw (Holden, Dec 1); otherwise the
-// victim's earliest contact names the shooter.
-func (w *World) resolve(hits []Hit) *Result {
-	first := map[string]Hit{}
-	for _, h := range hits {
-		if f, ok := first[h.Victim]; !ok || h.At < f.At {
-			first[h.Victim] = h
+// resolve applies a step's hits in time order and returns the round result,
+// or nil when nobody was eliminated. Each hit costs a heart (Holden, Dec 2);
+// the hit that takes the last one eliminates the tank, and a gauntlet snap
+// eliminates it outright. Both tanks eliminated in one step is a draw (Holden,
+// Dec 1); otherwise the victim's eliminating hit names the shooter and cause.
+func (w *World) resolve(hits []Hit, ev *Events) *Result {
+	sorted := slices.Clone(hits)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].At < sorted[j].At })
+	eliminated := map[string]Hit{}
+	var victims []string
+	for _, h := range sorted {
+		t := w.Tank(h.Victim)
+		if t == nil || !t.Alive {
+			continue
 		}
+		if _, done := eliminated[h.Victim]; done {
+			continue
+		}
+		if h.Kind == CauseGauntlet {
+			t.Hearts = 0
+		} else {
+			t.Hearts--
+		}
+		if t.Hearts > 0 {
+			ev.Effects = append(ev.Effects, Effect{Kind: FXHurt, X: t.X, Y: t.Y, Owner: h.Shooter, Target: t.ID,
+				Hearts: t.Hearts})
+			continue
+		}
+		eliminated[h.Victim] = h
+		victims = append(victims, h.Victim)
 	}
-	for id := range first {
+	if len(victims) == 0 {
+		return nil
+	}
+	for _, id := range victims {
 		w.Tank(id).Alive = false
 	}
-	if len(first) > 1 {
+	var survivors []string
+	for _, t := range w.Tanks {
+		if t.Alive {
+			survivors = append(survivors, t.ID)
+		}
+	}
+	if len(victims) > 1 || len(survivors) == 0 {
 		return &Result{}
 	}
-	h := first[hits[0].Victim] // the only victim
-	res := &Result{Shooter: h.Shooter, Eliminated: h.Victim}
-	for _, t := range w.Tanks {
-		if t.ID != h.Victim {
-			res.Winner = t.ID
-		}
+	h := eliminated[victims[0]]
+	res := &Result{Shooter: h.Shooter, Eliminated: h.Victim, Cause: h.Kind}
+	if len(survivors) == 1 {
+		res.Winner = survivors[0]
 	}
 	return res
 }

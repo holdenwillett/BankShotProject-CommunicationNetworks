@@ -346,6 +346,60 @@ _No team test results recorded yet._
   at first to 1 and 100 ms. Not a team test.
 - Assumption status: no assumption changed. The timing CSV and measurement path are unchanged.
 
+### 2026-12-02: Hearts, burst reload, bounce limit, themed props and power-ups (decision + build, not a test result)
+- Decided by: Holden.
+  - **Space** no longer activates Restart.
+  - **3 shots** in a row, then a **2 s reload** shown as a ring in the bottom-left of your own
+    screen.
+  - Shells get **3 bounces**, then disappear.
+  - **Every map** gets **themed random props** and **2 random power-ups per round**, used with
+    **E**: spray, missile with explosion, mega tank, gauntlet (half the lobby, possibly yourself),
+    speed boost, and a wall trap that boxes an opponent in and fires turrets at them.
+  - Holden revised it the same day: each tank has **3 hearts** and loses one per hit, and the
+    health power-up (mega) sets hearts to **6**.
+  - Holden also asked Claude not to playtest; Holden does the playtesting.
+- What Claude suggested:
+  - Run everything server-side in `server/game`, so both screens agree.
+  - A server flag `-evidence` (no props, no power-ups) for the 0/100/200 ms runs, since every map
+    is now random.
+  - The gauntlet ignores hearts.
+  - Turrets fire 8 shells, so a wall trap beats even 6 hearts.
+  - A missile blast costs one heart.
+  - Shell lifetime is raised to 10 s, so a shell really gets its 3 bounces.
+- What was built:
+  - **`server/game`:** `abilities.go` (pickups, `Use`, cages and turrets, explosions, `Status`)
+    plus `game.go` changes (burst/reload, bounce limit, hearts, missiles, causes). Tests:
+    `abilities_test.go`.
+  - **Henry's existing tests** keep their one-hit meaning through a one-heart helper (`oneHit`
+    in `server/game`, `oneHitGame` in `server/room`).
+  - **`server/maps`:** prop `kind`, and `powerUps` with random, reachable, spread-out placement.
+  - **`public/maps.json`:** Desk (pencils, erasers, books on wood), Kitchen floor (dice, dominoes,
+    LEGO on tile) and Toy box (alphabet blocks, LEGO, crayons on wood).
+  - **Protocol:** `use` (E); `fx` effects; tank `ammo/reload/power/hearts/boost`; `pickups`,
+    `walls`, `end.cause`. `-map` now defaults to `random`.
+  - **Client:**
+    - E key and no Space on Restart
+    - the reload ring and your hearts in the bottom-left
+    - hearts under every tank
+    - themed prop art and the power-up tokens
+    - the toy missile, the brick cage with turrets
+    - explosion, gauntlet and "−1" effects
+    - causes in the scorecard
+- What Claude checked: `go vet ./...` and `go test ./...` pass, including the new tests:
+  - burst and reload, and refill after a pause
+  - 3 bounces then gone
+  - pickups and holding one at a time
+  - each power-up: speed, spray, missile (self-blast too), gauntlet (50/50 over 200 seeds)
+  - the wall cage, its turrets and the cage expiring
+  - 3 hearts then out, mega sets 6
+  - themed props and 2 pickups on every map
+  - evidence mode
+  - `use` → `fx` to both players
+  - Before the "don't playtest" request, Claude had briefly checked in two tabs that the props,
+    pickups, burst/reload, missile and Space-not-Restart worked. After it, only a page load and
+    a render check. None of that counts as a team test.
+- Status: UNVERIFIED. Gameplay feel is Holden's to test.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -369,6 +423,8 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 | A14 | The new art does not slow the frame. The surface is painted once into an offscreen canvas, but the toy tanks draw more shapes per frame than before. | Slower frames delay `bounceDrawn` (A2) and could differ between the two laptops. | On both laptops, compare `?debug` frame ms and long frames on the title screen and in play against the Dec 1 client. | UNVERIFIED |
 | A15 | A random map every round does not spoil the 0/100/200 ms comparison. | The rematch is how the delay setting changes, so each setting would get a different map: different props, different bank shots, possibly different frame cost. The plan's §7 needs the same layout and opening shot at all three settings. Props now move every round even on a locked map, except on `open-table`, which has none. | Run all three settings on `open-table` (the server's `-map` default; Henry's map lock keeps it). | UNVERIFIED |
 | A17 | Random prop layouts are playable and fair: spawns are clear, each tank can reach the other, and bank shots off props come back. | `Validate` and `Place` guarantee spacing only. A random layout can still block a direct line of fire or favor one side. | Play several rounds of each random map on two laptops. Note any layout that felt unfair or got a shot stuck; if one does, add a rule to `Validate`. | UNVERIFIED |
+| A19 | Power-ups and hearts don't disturb the delay measurement. | Spray and turret shells make many more bounce rows, and multi-hit rounds last longer. Evidence runs use `-evidence` (no props or power-ups), but bursts, bounce limits and hearts still apply. | Run the evidence rounds with `-evidence -map desk` and check the CSV gets the expected bounce rows at 0/100/200 ms. | UNVERIFIED |
+| A20 | The new per-frame art (pickups, hearts, cage, effects) keeps the frame rate. | Slower frames delay `bounceDrawn` (A2, A14). | Compare `?debug` frame ms in a busy round (spray, cage) with a plain one on both laptops. | UNVERIFIED |
 | A18 | A shell bouncing off a prop shows its marker on the prop's visible edge, with one bounce ID per contact. | The client draws prop edges on the `maps.json` bounds; Henry's collision must use the same bounds and the same `bounce` message. | Once the server supports props, fire at a prop with `?debug` on both screens and check the marker and the log row. | UNVERIFIED |
 | A16 | The bounce marker and "Bounce #N" stay readable on camera on both surfaces. | Wood grain and tile grout are busier than the old plain floor. | Pilot clip on wood and on tile; read the label and find the marker frame by frame. | UNVERIFIED |
 

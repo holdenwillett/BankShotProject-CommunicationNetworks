@@ -12,15 +12,30 @@ const (
 
 func near(a, b float64) bool { return math.Abs(a-b) < eps }
 
+// oneHit is DefaultConfig with one heart, so a single hit still ends the round
+// in the tests written for that rule. Hearts are tested in abilities_test.go.
+func oneHit() Config {
+	c := DefaultConfig()
+	c.Hearts = 1
+	return c
+}
+
 func emptyWorld() *World {
-	w := NewWorld(DefaultConfig(), Layout{})
+	w := NewWorld(oneHit(), Layout{})
 	return w
 }
 
 func TestDefaultConfigMatchesProtocol(t *testing.T) {
 	c := DefaultConfig()
 	want := Config{Width: 960, Height: 540, TankRadius: 18, ShellRadius: 5, TankSpeed: 140,
-		TurnRate: 2.6, ShellSpeed: 320, ShellLife: 4, FireCooldown: 0.4}
+		TurnRate: 2.6, ShellSpeed: 320, ShellLife: 10, FireCooldown: 0.4,
+		// Holden, Dec 2: bursts, bounce limit and power-ups.
+		BurstShots: 3, ReloadTime: 2, MaxBounces: 3,
+		Hearts: 3, MegaHearts: 6,
+		PickupRadius: 14, BoostFactor: 2, BoostTime: 6,
+		SprayShells: 5, SpraySpread: 20 * math.Pi / 180,
+		MissileSpeed: 260, BlastRadius: 70,
+		CageTime: 2.5, CageDelay: 0.4, TurretShots: 8}
 	if c != want {
 		t.Fatalf("DefaultConfig() = %+v, want %+v", c, want)
 	}
@@ -150,13 +165,13 @@ func TestShellIDsIncrease(t *testing.T) {
 func TestShellExpiresAfterLifetime(t *testing.T) {
 	w := emptyWorld()
 	w.AddShell("P1", 480, 270, 0, 0)
-	for i := 0; i < 239; i++ { // 239/60 s < 4 s
+	for i := 0; i < 599; i++ { // 599/60 s < 10 s
 		w.Step(dt)
 	}
 	if len(w.Shells) != 1 {
 		t.Fatalf("shell removed early at t=%.3f", w.Time)
 	}
-	w.Step(dt) // t = 4 s
+	w.Step(dt) // t = 10 s
 	if len(w.Shells) != 0 {
 		t.Fatalf("shell alive at t=%.3f, want removed", w.Time)
 	}

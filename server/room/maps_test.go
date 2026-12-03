@@ -47,7 +47,7 @@ func testPool(t *testing.T) *maps.Pool {
 func mapConfig(t *testing.T, defaultMap string) Config {
 	n := 0
 	return Config{
-		Game: game.DefaultConfig(), TickRate: 60, SnapshotEvery: 3,
+		Game: oneHitGame(), TickRate: 60, SnapshotEvery: 3,
 		NewRunID: func() string { n++; return fmt.Sprintf("run-%d", n) },
 		Maps:     testPool(t), DefaultMap: defaultMap, Rand: rand.New(rand.NewPCG(7, 11)),
 		FirstTo: 1, // every round a whole match; match_test.go overrides it
@@ -206,6 +206,83 @@ func TestRandomPropsMoveEveryRound(t *testing.T) {
 	}
 	if len(layouts) < 18 {
 		t.Errorf("only %d different layouts in 20 rounds", len(layouts))
+	}
+}
+
+// themedPool is one map with random props and 2 power-ups per round.
+func themedPool(t *testing.T) *maps.Pool {
+	return loadPool(t, maps.Map{ID: "desk", Name: "Desk", Surface: "wood", Spawns: defaultSpawns,
+		Obstacles: []maps.Obstacle{}, PowerUps: 2,
+		Random: &maps.Random{Count: 4, Turn: true, Shapes: []maps.Shape{{Length: 170, Width: 14, Kind: "pencil"}}}})
+}
+
+func startWith(t *testing.T, cfg Config) (*Room, *fakeClient, *fakeClient, map[string]any) {
+	t.Helper()
+	r, err := New(cfg, measure.NewLog(&sink{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, p2 := &fakeClient{name: "p1"}, &fakeClient{name: "p2"}
+	r.Join(p1)
+	r.Join(p2)
+	st := lastOfType(t, p1.take(t), "start")
+	p2.take(t)
+	return r, p1, p2, st
+}
+
+func TestStartSendsThemedPropsAndPickups(t *testing.T) {
+	cfg := mapConfig(t, "desk")
+	cfg.Maps = themedPool(t)
+	r, _, _, st := startWith(t, cfg)
+	obs := startMap(t, st)["obstacles"].([]any)
+	if len(obs) != 4 || obs[0].(map[string]any)["kind"] != "pencil" {
+		t.Errorf("start.map.obstacles = %v, want 4 pencils", obs)
+	}
+	pk, ok := st["pickups"].([]any)
+	if !ok || len(pk) != 2 || len(r.world.Pickups) != 2 {
+		t.Errorf("start.pickups = %v (simulation has %d), want 2", st["pickups"], len(r.world.Pickups))
+	}
+	if w, ok := st["walls"].([]any); !ok || len(w) != 0 {
+		t.Errorf("start.walls = %v, want []", st["walls"])
+	}
+	tk := st["tanks"].([]any)[0].(map[string]any)
+	if num(tk, "ammo") != 3 || tk["power"] != "" {
+		t.Errorf("tank HUD fields = %v, want ammo 3 and no power", tk)
+	}
+}
+
+func TestEvidenceModeHasNoPropsOrPickups(t *testing.T) {
+	cfg := mapConfig(t, "desk")
+	cfg.Maps = themedPool(t)
+	cfg.Evidence = true
+	r, _, _, st := startWith(t, cfg)
+	if obs := startMap(t, st)["obstacles"].([]any); len(obs) != 0 || len(r.world.Boxes) != 0 {
+		t.Errorf("evidence start.map.obstacles = %v, simulation boxes %d; want none", obs, len(r.world.Boxes))
+	}
+	if pk := st["pickups"].([]any); len(pk) != 0 || len(r.world.Pickups) != 0 {
+		t.Errorf("evidence pickups = %v; want none", pk)
+	}
+}
+
+func TestUseSendsEffectsToBothPlayers(t *testing.T) {
+	r, p1, p2, _ := startWith(t, mapConfig(t, "open-table"))
+	r.world.Tank("P1").Power = game.PowerMega
+	r.Handle(p1, []byte(`{"type":"use","roundId":1}`), 0)
+	r.Tick()
+	for _, c := range []*fakeClient{p1, p2} {
+		fx := lastOfType(t, c.take(t), "fx")
+		if fx["kind"] != game.FXUse || fx["owner"] != "P1" || fx["power"] != game.PowerMega {
+			t.Errorf("%s got fx %v, want P1 using mega", c.name, fx)
+		}
+	}
+	if r.world.Tank("P1").Hearts != 6 {
+		t.Error("use did not reach the simulation")
+	}
+	// A stale round's use is ignored.
+	r.world.Tank("P1").Power = game.PowerSpeed
+	r.Handle(p1, []byte(`{"type":"use","roundId":7}`), 0)
+	if r.world.Tank("P1").Power != game.PowerSpeed {
+		t.Error("use for another round was applied")
 	}
 }
 

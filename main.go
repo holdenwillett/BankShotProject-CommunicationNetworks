@@ -49,20 +49,22 @@ func main() {
 		"copy built into the binary (use ./public while editing the client)")
 	testShell := flag.Bool("test-shell", false, "place one demo shell (owned by P1) at round start so a bounce "+
 		"happens without firing; it can hit a tank like any other shell")
-	mapChoice := flag.String("map", "open-table", "map for the first round and after: a map ID from public/maps.json, "+
+	mapChoice := flag.String("map", "random", "map for the first round and after: a map ID from public/maps.json, "+
 		"or \"random\" for a random map each round (the host can change it between rounds)")
+	evidence := flag.Bool("evidence", false, "evidence runs: every map plays with no props and no power-ups, so the "+
+		"0/100/200 ms rounds share one identical layout (Process Log A15)")
 	debug := flag.Bool("debug", false, "also write <logdir>/delivery-<start>.csv: enqueue, release and write "+
 		"times of every message sent, to check the P2 hold (plan §6, Process Log A5)")
 	flag.Parse()
 
 	log.SetPrefix("[bankshot] ")
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
-	if err := run(*addr, *logDir, *publicDir, *mapChoice, *testShell, *debug); err != nil {
+	if err := run(*addr, *logDir, *publicDir, *mapChoice, *testShell, *debug, *evidence); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(addr, logDir, publicDir, mapChoice string, testShell, debug bool) error {
+func run(addr, logDir, publicDir, mapChoice string, testShell, debug, evidence bool) error {
 	start := time.Now() // time.Since reads Go's monotonic clock
 	clock := func() time.Duration { return time.Since(start) }
 
@@ -109,6 +111,10 @@ func run(addr, logDir, publicDir, mapChoice string, testShell, debug bool) error
 		RowTimeout:    rowTimeout,
 		Maps:          pool,
 		DefaultMap:    mapChoice,
+		Evidence:      evidence,
+	}
+	if evidence {
+		log.Printf("evidence mode: no props, no power-ups")
 	}
 	if testShell {
 		// Same opening shot as the offline fixture: a slight angle so the

@@ -21,6 +21,7 @@ const (
 	TypeState   = "state"
 	TypeBounce  = "bounce"
 	TypeEnd     = "end"
+	TypeFX      = "fx"
 )
 
 // Browser → server message types.
@@ -32,6 +33,7 @@ const (
 	TypeBounceDrawn = "bounceDrawn"
 	TypeSetMap      = "setMap"
 	TypeSetFirstTo  = "setFirstTo"
+	TypeUse         = "use"
 )
 
 // MapRandom as nextMap / setMap.mapId: a random map each round, never the
@@ -46,23 +48,47 @@ type Arena struct {
 	ShellRadius float64 `json:"shellRadius"`
 }
 
-// Tank is a tank pose.
+// Tank is a tank pose and what its player's HUD shows: shots left in the
+// burst, reload and speed-boost seconds left, the held power-up and the mega
+// hearts left.
 type Tank struct {
 	ID      string  `json:"id"`
 	X       float64 `json:"x"`
 	Y       float64 `json:"y"`
 	Heading float64 `json:"heading"`
 	Alive   bool    `json:"alive"`
+	Ammo    int     `json:"ammo"`
+	Reload  float64 `json:"reload"`
+	Power   string  `json:"power"`
+	Hearts  int     `json:"hearts"`
+	Boost   float64 `json:"boost"`
 }
 
-// Shell is a live shell.
+// Shell is a live shell; Missile marks a missile power-up.
 type Shell struct {
-	ID    int     `json:"id"`
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	VX    float64 `json:"vx"`
-	VY    float64 `json:"vy"`
-	Owner string  `json:"owner"`
+	ID      int     `json:"id"`
+	X       float64 `json:"x"`
+	Y       float64 `json:"y"`
+	VX      float64 `json:"vx"`
+	VY      float64 `json:"vy"`
+	Owner   string  `json:"owner"`
+	Missile bool    `json:"missile,omitempty"`
+}
+
+// Pickup is a power-up on the field.
+type Pickup struct {
+	ID   int     `json:"id"`
+	Kind string  `json:"kind"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+}
+
+// Wall is one piece of a wall power-up's cage.
+type Wall struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Length float64 `json:"length"`
+	Width  float64 `json:"width"`
 }
 
 // Welcome is the first message to a seated browser.
@@ -113,6 +139,7 @@ type Obstacle struct {
 	Length   float64 `json:"length"`
 	Width    float64 `json:"width"`
 	Rotation float64 `json:"rotation"`
+	Kind     string  `json:"kind,omitempty"`
 }
 
 // MapInfo is the round's map in start. Obstacles is never null.
@@ -127,19 +154,38 @@ type MapInfo struct {
 type Start struct {
 	Type string `json:"type"`
 	Common
-	Arena  Arena    `json:"arena"`
-	Map    *MapInfo `json:"map,omitempty"`
-	Match  Match    `json:"match"`
-	Tanks  []Tank   `json:"tanks"`
-	Shells []Shell  `json:"shells"`
+	Arena   Arena    `json:"arena"`
+	Map     *MapInfo `json:"map,omitempty"`
+	Match   Match    `json:"match"`
+	Tanks   []Tank   `json:"tanks"`
+	Shells  []Shell  `json:"shells"`
+	Pickups []Pickup `json:"pickups"`
+	Walls   []Wall   `json:"walls"`
 }
 
 // State is a periodic snapshot.
 type State struct {
 	Type string `json:"type"`
 	Common
-	Tanks  []Tank  `json:"tanks"`
-	Shells []Shell `json:"shells"`
+	Tanks   []Tank   `json:"tanks"`
+	Shells  []Shell  `json:"shells"`
+	Pickups []Pickup `json:"pickups"`
+	Walls   []Wall   `json:"walls"`
+}
+
+// FX is a one-off effect for the browsers to animate (docs/PROTOCOL.md).
+// Like a bounce it is sent from the tick it happens, but never logged.
+type FX struct {
+	Type string `json:"type"`
+	Common
+	Kind   string  `json:"kind"`
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	R      float64 `json:"r,omitempty"`
+	Owner  string  `json:"owner,omitempty"`
+	Target string  `json:"target,omitempty"`
+	Power  string  `json:"power,omitempty"`
+	Hearts int     `json:"hearts,omitempty"` // hurt: hearts left
 }
 
 // Bounce is one wall contact. X, Y is the shell center at contact; VX, VY is
@@ -163,6 +209,7 @@ type End struct {
 	Winner     *string `json:"winner"`
 	Shooter    *string `json:"shooter"`
 	Eliminated *string `json:"eliminated"`
+	Cause      *string `json:"cause"` // null for a plain shell; missile, gauntlet or turret
 	Match      Match   `json:"match"` // score after this round
 	Tanks      []Tank  `json:"tanks"`
 	Shells     []Shell `json:"shells"`
