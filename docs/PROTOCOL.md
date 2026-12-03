@@ -28,13 +28,13 @@ All messages are JSON text frames on one WebSocket per browser, opened at
 | `error` | `message` | Shows the message. |
 | `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `map` `{id,name,surface,obstacles}`, `match` `{firstTo, score: {P1, P2}, winner: null}`, `tanks`, `shells`, `pickups`, `walls` | Begins a round. `match.score` is the score before this round. Clears the winner and held-input state. Re-sends any keys still held. |
 | `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells`, `pickups`, `walls` | Replaces tank, shell, pickup and cage-wall positions. No interpolation or prediction. |
-| `fx` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `kind`, `x`, `y`, `r`, `owner`, `target`, `power`, `hearts` | A one-off effect to animate, sent from the tick it happens (like `bounce`, but never logged or confirmed). Kinds below. |
+| `fx` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `kind`, `x`, `y`, `r`, `owner`, `target`, `power`, `hearts`, `dur`, `points` | A one-off effect to animate, sent from the tick it happens (like `bounce`, but never logged or confirmed). Kinds below. |
 | `bounce` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `bounceId`, `shellId`, `x`, `y`, `vx`, `vy` | Queues a cue. `x,y` = **shell center at the moment of contact**. `vx,vy` = outgoing velocity. |
 | `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `match` `{firstTo, score: {P1, P2}, winner}` (score after this round; `winner` is `"P1"`/`"P2"` once a player reaches `firstTo`, else `null`), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result, and the match winner if this round decided it. Undrawn cues are still drawn and confirmed. |
 
-Tank: `{ id, x, y, heading, alive, ammo, reload, power, hearts, boost }`. Shell: `{ id, x, y, vx, vy, owner, missile }`.
-Pickup: `{ id, kind, x, y }`. Wall (a cage piece): `{ x, y, length, width }`. `end` also has `cause`
-(`null` for a plain shell hit, else `"missile"`, `"gauntlet"` or `"turret"`).
+Tank: `{ id, x, y, heading, alive, ammo, reload, power, hearts, boost, frozen }`. Shell: `{ id, x, y, vx, vy, owner, missile }`.
+Pickup: `{ id, kind, x, y }`. Wall (a cage piece): `{ x, y, length, width }`. `start`/`state` also carry `mines`: `[{ id, owner, x, y, armed }]` (omitted when none). `end` also has `cause`
+(`null` for a plain shell hit, else `"missile"`, `"gauntlet"`, `"turret"`, `"nuke"`, `"laser"` or `"mine"`). `frozen` is freeze seconds left (omitted when 0).
 
 **Shots and abilities (decided by Holden, Dec 2).**
 - **Hearts:** every tank starts a round with 3 `hearts`. Each hit (a shell, one missile blast, one
@@ -59,9 +59,15 @@ Pickup: `{ id, kind, x, y }`. Wall (a cage piece): `{ x, y, length, width }`. `e
   | `mega` | health boost: sets the tank's `hearts` to 6 |
   | `gauntlet` | eliminates half of the live tanks, rounded down and chosen at random, possibly the user. Ignores hearts |
   | `speed` | double tank speed for 6 s (`boost` = seconds left) |
-  | `wall` | cages a random opponent in 4 `walls` for 2.5 s; after 0.4 s, 8 turret shells fire inward from all sides |
+  | `wall` | cages a random opponent in 4 `walls`. Turrets pop up on all 4 sides (0.5 s) and spray it (2 s, visual only, no shells); then the tank blows up whatever its hearts. The walls come down 0.4 s later, or at once if the tank is knocked out another way |
+  | `nuke` | a 2 s warning (`fx nuke`, `dur`), then the whole arena explodes (`fx nukeblast`): every tank except the user is wiped out |
+  | `laser` | an instant beam from the barrel that ricochets off walls and props up to 3 times (`fx laser`, `points`); the first tank it reaches loses a heart (the user only after a ricochet). No shells, no bounce rows |
+  | `freeze` | every opponent is frozen for 2.5 s: can't move, turn or fire (`frozen`, `fx freeze`) |
+  | `mine` | drops a mine just behind the tank; armed after 0.5 s, it goes off when an opponent comes within 30. Every tank within 60 loses a heart, the owner included |
 - **fx kinds:** `pickup` (`x,y`, `owner`, `power`), `use` (`owner`, `power`), `explosion` (`x,y,r`),
-  `hurt` (`target` lost a heart; `hearts` left), `snap` (gauntlet, `target`), `cage` (`x,y`, `target`), `turret`.
+  `hurt` (`target` lost a heart; `hearts` left), `snap` (gauntlet, `target`), `cage` (`x,y`, `r` = cage
+  half-size, `target`, `dur` = pop-up + spray seconds), `tankboom` (the caged `target` blew up), `nuke` (warning,
+  `dur`), `nukeblast`, `laser` (`points`), `freeze` (`target`, `dur`), `mine` (dropped at `x,y`).
 - **Evidence mode:** the server flag `-evidence` plays every map with no props and no pickups, so
   the 0/100/200 ms runs share one identical layout (Process Log A15). Burst and bounce rules stay on.
 

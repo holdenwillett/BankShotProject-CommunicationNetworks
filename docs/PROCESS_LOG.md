@@ -400,6 +400,48 @@ _No team test results recorded yet._
     a render check. None of that counts as a team test.
 - Status: UNVERIFIED. Gameplay feel is Holden's to test.
 
+### 2026-12-02: Wall trap reworked, nuke, laser, freeze ray, mine (decision + build, not a test result)
+- Decided by: Holden.
+  - The wall trap shouldn't kill instantly: wall the opponent in, show 4 turrets popping up on all
+    sides, let them unload bullets with animations, and blow the tank up after 2 s of spraying.
+  - Add a nuke with an animation of the whole arena exploding.
+  - Add some other cool power-ups, and cooler animations where possible.
+- What Claude suggested:
+  - **Turret bullets are visual only**, so they add no shells and no bounce rows to the timing log.
+    The kill happens at the end of the show, whatever the hearts.
+  - **The nuke** gives a 2 s warning, then wipes out every tank except the user. This is Claude's
+    gameplay pick, easy to change.
+  - **Three new power-ups:**
+    - **laser:** an instant ricochet beam (3 bounces, one heart, no bounce rows)
+    - **freeze ray:** opponents frozen for 2.5 s
+    - **mine:** armed after 0.5 s; costs a heart to everyone within 60, the owner included
+- What was built:
+  - **Server:** `server/game/abilities.go` (cage timeline, nukes, laser raycast, freeze, mines);
+    `game.go` stops frozen tanks moving and firing, and runs the mines and nuke timers each step.
+  - **Protocol:** tank `frozen`, `mines`, fx `dur` and `points`, and new fx and cause kinds, all
+    in `docs/PROTOCOL.md`.
+  - **Client animations:**
+    - cage: walls slam down, turrets pop up with an overshoot, then tracers, muzzle flashes and
+      hull sparks; the tank boom has a fireball, shockwave, debris and screen shake
+    - nuke: siren-red arena with a countdown, then a white-out, a full-arena fireball, a mushroom
+      cloud and heavy shake
+    - laser: a glowing ricochet beam
+    - frozen tanks sit in an ice block, and the freeze ray bursts icy shards
+    - mines blink, and missiles leave a smoke trail
+    - spray shows a muzzle-flash fan, mega a hearts burst, the gauntlet a golden flash
+    - new tokens for all four new power-ups
+- What Claude checked:
+  - `go vet ./...` and `go test -count=1 ./...` pass, including new tests:
+    - the wall: alive and unhurt at 2.3 s, blown up after 2.5 s, no shells or bounces; it needs
+      an opponent and comes down if its target dies first
+    - the nuke: warning first, then the opponents are wiped out and the user is unhurt
+    - the laser: ricochets, with no bounce rows; a direct hit costs one heart
+    - freeze: no moving or firing for 2.5 s
+    - mine: owner-safe while arming, then it blows up an opponent
+  - A page-load and render check of every new effect, with no script errors. No gameplay was
+    tested, at Holden's request.
+- Status: UNVERIFIED. Holden playtests.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.

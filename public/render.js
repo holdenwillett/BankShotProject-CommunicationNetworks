@@ -364,10 +364,12 @@
   const POWER_NAMES = {
     spray: 'Spray', missile: 'Missile', mega: 'Mega tank',
     gauntlet: 'Gauntlet', speed: 'Speed boost', wall: 'Wall trap',
+    nuke: 'NUKE', laser: 'Laser', freeze: 'Freeze ray', mine: 'Mine',
   };
   const POWER_COLORS = {
     spray: '#2c9bd6', missile: '#d6322b', mega: '#7a3fc2',
     gauntlet: '#c99a1e', speed: '#2f9e4a', wall: '#a0522d',
+    nuke: '#1f1f1f', laser: '#e8245c', freeze: '#5ec8f2', mine: '#556b2f',
   };
 
   // A round toy token with a symbol for kind, centered at (x, y), radius r.
@@ -451,6 +453,40 @@
         g.moveTo(0, s * 0.25); g.lineTo(0, s * 0.75);
         g.stroke();
         break;
+      case 'nuke': // radiation trefoil
+        g.fillStyle = '#ffd400';
+        for (let i = 0; i < 3; i++) {
+          const a = -Math.PI / 2 + (i * 2 * Math.PI) / 3;
+          g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, s, a - 0.5, a + 0.5); g.closePath(); g.fill();
+        }
+        g.fillStyle = '#1f1f1f';
+        g.beginPath(); g.arc(0, 0, s * 0.3, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#ffd400';
+        g.beginPath(); g.arc(0, 0, s * 0.18, 0, Math.PI * 2); g.fill();
+        break;
+      case 'laser': // a zigzag beam
+        g.beginPath();
+        g.moveTo(-s, s * 0.6); g.lineTo(-s * 0.2, -s * 0.6); g.lineTo(s * 0.3, s * 0.4); g.lineTo(s, -s * 0.6);
+        g.stroke();
+        g.beginPath(); g.arc(s, -s * 0.6, r * 0.13, 0, Math.PI * 2); g.fill();
+        break;
+      case 'freeze': // snowflake
+        for (let i = 0; i < 3; i++) {
+          const a = (i * Math.PI) / 3;
+          g.beginPath(); g.moveTo(Math.cos(a) * s, Math.sin(a) * s); g.lineTo(-Math.cos(a) * s, -Math.sin(a) * s); g.stroke();
+        }
+        g.beginPath(); g.arc(0, 0, s * 0.25, 0, Math.PI * 2); g.fill();
+        break;
+      case 'mine':
+        g.beginPath(); g.arc(0, s * 0.15, s * 0.6, 0, Math.PI * 2); g.fill();
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          g.beginPath(); g.moveTo(Math.cos(a) * s * 0.6, s * 0.15 + Math.sin(a) * s * 0.6);
+          g.lineTo(Math.cos(a) * s * 0.95, s * 0.15 + Math.sin(a) * s * 0.95); g.stroke();
+        }
+        g.fillStyle = '#ff3b30';
+        g.beginPath(); g.arc(0, s * 0.15, s * 0.2, 0, Math.PI * 2); g.fill();
+        break;
       default:
         g.font = 'bold ' + Math.round(r) + 'px system-ui, sans-serif';
         g.textAlign = 'center';
@@ -530,18 +566,33 @@
       return off;
     }
 
+    // Screen shake from big explosions (world units).
+    function shakeFor(fx, now) {
+      let amp = 0;
+      for (const f of fx || []) {
+        if (f.kind === 'nukeblast' && f.age < 1200) amp = Math.max(amp, 12 * (1 - f.age / 1200));
+        if (f.kind === 'tankboom' && f.age < 400) amp = Math.max(amp, 5 * (1 - f.age / 400));
+        if (f.kind === 'explosion' && f.age < 250) amp = Math.max(amp, 3 * (1 - f.age / 250));
+      }
+      return amp ? [Math.sin(now / 17) * amp, Math.cos(now / 13) * amp] : [0, 0];
+    }
+
     function draw(scene) {
       const a = scene.arena;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(getStatic(scene), 0, 0);
-
-      ctx.setTransform(k, 0, 0, k, RIM * k, (HUD_H + RIM) * k);
       const now = scene.now || 0;
+      const [sx, sy] = shakeFor(scene.fx, now);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = C.page;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(getStatic(scene), sx * k, sy * k);
+
+      ctx.setTransform(k, 0, 0, k, (RIM + sx) * k, (HUD_H + RIM + sy) * k);
       for (const p of scene.pickups || []) drawPickup(p, now);
+      for (const m of scene.mines || []) drawMine(m, now);
       drawWalls(scene.walls || []);
       for (const t of scene.tanks) drawTank(t, a.tankRadius, t.id === scene.you, now);
-      for (const s of scene.shells) drawShell(s, a.shellRadius);
-      for (const f of scene.fx || []) drawFx(f);
+      for (const s of scene.shells) drawShell(s, a.shellRadius, now);
+      for (const f of scene.fx || []) drawFx(f, a, now, scene.tanks);
       for (const c of scene.cues) drawMarker(c, a);
       if (scene.self) drawSelfHud(scene.self, a);
       if (scene.fixture) drawFixtureBanner(a);
@@ -584,30 +635,59 @@
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x0 + 0.5, y0 + 0.5, w.length - 1, w.width - 1);
       }
-      for (let i = 0; i + 3 < walls.length; i += 4) {
-        const g4 = walls.slice(i, i + 4);
-        const xs = g4.flatMap((w) => [w.x - w.length / 2, w.x + w.length / 2]);
-        const ys = g4.flatMap((w) => [w.y - w.width / 2, w.y + w.width / 2]);
-        const minX = Math.min(...xs); const maxX = Math.max(...xs);
-        const minY = Math.min(...ys); const maxY = Math.max(...ys);
-        const cx = (minX + maxX) / 2; const cy = (minY + maxY) / 2;
-        for (const [tx, ty] of [[minX, minY], [maxX, minY], [minX, maxY], [maxX, maxY]]) {
-          const a = Math.atan2(cy - ty, cx - tx);
-          ctx.save();
-          ctx.translate(tx, ty);
-          ctx.rotate(a);
-          ctx.fillStyle = '#3d4148';
-          ctx.fillRect(0, -2.5, 14, 5);
-          ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2);
-          ctx.fillStyle = '#6b7079'; ctx.fill();
-          ctx.strokeStyle = '#2a2d32'; ctx.lineWidth = 1.5; ctx.stroke();
-          ctx.restore();
-        }
+      // The cage's turrets are drawn by its `cage` fx (they pop up, then spray).
+    }
+
+    // A dropped toy mine: blinks red once armed, faster as it waits.
+    function drawMine(m, now) {
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath(); ctx.arc(1.5, 2, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#556b2f';
+      ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#2e3b19';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        ctx.beginPath(); ctx.moveTo(Math.cos(a) * 9, Math.sin(a) * 9); ctx.lineTo(Math.cos(a) * 12, Math.sin(a) * 12); ctx.stroke();
       }
+      const on = m.armed && Math.floor(now / 250) % 2 === 0;
+      ctx.fillStyle = on ? '#ff3b30' : '#6b1a15';
+      ctx.beginPath(); ctx.arc(0, 0, 3.5, 0, Math.PI * 2); ctx.fill();
+      if (on) {
+        ctx.fillStyle = 'rgba(255,59,48,0.25)';
+        ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // A small toy turret at (x, y) aiming at angle a, scaled s (0..1 pop-up).
+    function drawTurret(x, y, a, s, recoil) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(s, s);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath(); ctx.arc(2, 3, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#6b7079';
+      ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#2a2d32';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.rotate(a);
+      ctx.fillStyle = '#3d4148';
+      ctx.fillRect(4 - recoil, -3, 14, 6);
+      ctx.fillStyle = '#ffcc00'; // warning stripe
+      ctx.fillRect(-4, -4, 3, 8);
+      ctx.restore();
+    }
+
+    function tankAt(tanks, id) {
+      return (tanks || []).find((t) => t.id === id);
     }
 
     // One-off effects from `fx` messages. f.age is ms since it arrived.
-    function drawFx(f) {
+    function drawFx(f, a, now, tanks) {
       const t = f.age;
       ctx.save();
       switch (f.kind) {
@@ -661,23 +741,192 @@
           ctx.lineWidth = 3;
           ctx.beginPath(); ctx.arc(f.x, f.y, 14 + t / 18, 0, Math.PI * 2); ctx.stroke();
           break;
-        case 'cage':
-          if (t > 300) break;
-          ctx.globalAlpha = 0.6 * (1 - t / 300);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(f.x - (f.r || 42), f.y - (f.r || 42), 2 * (f.r || 42), 2 * (f.r || 42));
-          break;
-        case 'turret':
-          if (t > 250) break;
-          ctx.globalAlpha = 1 - t / 250;
-          ctx.fillStyle = '#ffe08a';
-          for (let i = 0; i < 8; i++) {
-            const a = (i * Math.PI) / 4;
-            ctx.beginPath(); ctx.arc(f.x + Math.cos(a) * 26, f.y + Math.sin(a) * 26, 5, 0, Math.PI * 2); ctx.fill();
+        case 'cage': { // 4 turrets pop up on all sides, then spray the trapped tank
+          const total = (f.dur || 2.5) * 1000;
+          const pop = 500;
+          if (t > total + 100) break;
+          const half = (f.r || 42) + 16; // turrets sit just outside the walls
+          const tk = tankAt(tanks, f.target);
+          const tx = tk ? tk.x : f.x;
+          const ty = tk ? tk.y : f.y;
+          if (t < 300) { // flash as the walls slam down
+            ctx.globalAlpha = 0.6 * (1 - t / 300);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(f.x - f.r, f.y - f.r, 2 * f.r, 2 * f.r);
+            ctx.globalAlpha = 1;
           }
+          const sides = [[0, -half], [half, 0], [0, half], [-half, 0]];
+          sides.forEach(([ox, oy], i) => {
+            const u = Math.min(1, Math.max(0, (t - i * 80) / (pop - 240)));
+            const s = u < 1 ? 1.25 * Math.sin(u * Math.PI * 0.6) / Math.sin(Math.PI * 0.6) : 1; // overshoot pop
+            const ang = Math.atan2(ty - (f.y + oy), tx - (f.x + ox));
+            const firing = t > pop;
+            const recoil = firing ? (Math.floor((t + i * 37) / 70) % 2) * 3 : 0;
+            drawTurret(f.x + ox, f.y + oy, ang, Math.max(0.01, s), recoil);
+            if (firing) {
+              // Tracers streaming from the muzzle to the tank, plus a muzzle flash.
+              const mx = f.x + ox + Math.cos(ang) * 18;
+              const my = f.y + oy + Math.sin(ang) * 18;
+              const dist = Math.hypot(tx - mx, ty - my);
+              for (let b = 0; b < 3; b++) {
+                const p = (((t - pop) / 140 + b / 3 + i * 0.13) % 1);
+                const bx = mx + Math.cos(ang) * dist * p;
+                const by = my + Math.sin(ang) * dist * p;
+                ctx.strokeStyle = 'rgba(255,220,90,0.95)';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx - Math.cos(ang) * 8, by - Math.sin(ang) * 8); ctx.stroke();
+              }
+              if (Math.floor((t + i * 37) / 70) % 2 === 0) {
+                ctx.fillStyle = 'rgba(255,200,60,0.9)';
+                ctx.beginPath(); ctx.arc(mx, my, 5, 0, Math.PI * 2); ctx.fill();
+              }
+              // Sparks on the hull.
+              ctx.fillStyle = 'rgba(255,240,180,0.9)';
+              for (let k2 = 0; k2 < 2; k2++) {
+                const sa = ang + Math.PI + Math.sin(now / 37 + i * 3 + k2) * 1.2;
+                ctx.beginPath(); ctx.arc(tx + Math.cos(sa) * 16, ty + Math.sin(sa) * 16, 1.8, 0, Math.PI * 2); ctx.fill();
+              }
+            }
+          });
+          break;
+        }
+        case 'tankboom': { // the caged tank blows up: fireball, ring, debris
+          if (t > 1000) break;
+          const u = t / 1000;
+          ctx.globalAlpha = 1 - u;
+          const r = 10 + 60 * Math.min(1, u * 2.2);
+          const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r);
+          grad.addColorStop(0, 'rgba(255,255,220,1)');
+          grad.addColorStop(0.4, 'rgba(255,150,40,0.95)');
+          grad.addColorStop(1, 'rgba(120,20,10,0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath(); ctx.arc(f.x, f.y, r, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(f.x, f.y, 20 + 90 * u, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#3d4148';
+          for (let i = 0; i < 10; i++) {
+            const da = i * 0.63 + 0.3;
+            const d = 10 + 110 * u * (0.6 + (i % 3) * 0.2);
+            ctx.save();
+            ctx.translate(f.x + Math.cos(da) * d, f.y + Math.sin(da) * d);
+            ctx.rotate(u * 8 + i);
+            ctx.fillRect(-3, -2, 6, 4);
+            ctx.restore();
+          }
+          break;
+        }
+        case 'nuke': { // warning: siren-red arena and a countdown
+          const total = (f.dur || 2) * 1000;
+          if (t > total) break;
+          const pulse = 0.18 + 0.14 * Math.sin(t / 90);
+          ctx.fillStyle = 'rgba(255,0,0,' + pulse + ')';
+          ctx.fillRect(0, 0, a.width, a.height);
+          ctx.strokeStyle = 'rgba(255,40,40,' + (0.5 + pulse) + ')';
+          ctx.lineWidth = 10;
+          ctx.strokeRect(5, 5, a.width - 10, a.height - 10);
+          const left = Math.ceil((total - t) / 1000);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = 'bold 54px system-ui, sans-serif';
+          ctx.lineWidth = 6;
+          ctx.strokeStyle = '#000';
+          ctx.strokeText('☢ NUKE INCOMING ' + left, a.width / 2, a.height / 2);
+          ctx.fillStyle = '#ffd400';
+          ctx.fillText('☢ NUKE INCOMING ' + left, a.width / 2, a.height / 2);
+          break;
+        }
+        case 'nukeblast': { // the whole arena explodes
+          if (t > 1800) break;
+          const u = t / 1800;
+          if (t < 180) { // white-out
+            ctx.fillStyle = 'rgba(255,255,255,' + (1 - t / 180 * 0.3) + ')';
+            ctx.fillRect(0, 0, a.width, a.height);
+            break;
+          }
+          const r = (f.r || 1100) * Math.min(1, u * 1.6);
+          const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r);
+          grad.addColorStop(0, 'rgba(255,255,210,' + (1 - u) + ')');
+          grad.addColorStop(0.35, 'rgba(255,170,40,' + (0.95 - u) + ')');
+          grad.addColorStop(0.7, 'rgba(200,50,20,' + (0.8 - u * 0.8) + ')');
+          grad.addColorStop(1, 'rgba(60,20,10,0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, a.width, a.height);
+          // Mushroom cloud rising from the middle.
+          ctx.globalAlpha = Math.max(0, 1 - u * 1.1);
+          ctx.fillStyle = '#7a5a48';
+          ctx.fillRect(f.x - 18, f.y - 120 * u, 36, 120 * u + 10);
+          ctx.fillStyle = '#9a6e55';
+          ctx.beginPath(); ctx.ellipse(f.x, f.y - 120 * u, 40 + 90 * u, 25 + 45 * u, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = 'rgba(255,255,255,' + (0.7 - u * 0.7) + ')';
+          ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.arc(f.x, f.y, 60 + 700 * u, 0, Math.PI * 2); ctx.stroke();
+          break;
+        }
+        case 'laser': { // glowing ricochet beam that fades
+          if (t > 600 || !f.points) break;
+          const u = t / 600;
+          for (const [w2, col] of [[10, 'rgba(232,36,92,0.35)'], [4, 'rgba(255,90,140,0.9)'], [1.5, '#ffffff']]) {
+            ctx.globalAlpha = 1 - u;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = w2 * (1 + (1 - u) * 0.5);
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            f.points.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+            ctx.stroke();
+          }
+          ctx.fillStyle = '#ffffff';
+          for (const [px, py] of f.points.slice(1)) {
+            ctx.beginPath(); ctx.arc(px, py, 5 * (1 - u), 0, Math.PI * 2); ctx.fill();
+          }
+          break;
+        }
+        case 'freeze': { // icy burst on the frozen tank
+          if (t > 700) break;
+          ctx.globalAlpha = 1 - t / 700;
+          ctx.strokeStyle = '#bfefff';
+          ctx.lineWidth = 2;
+          for (let i = 0; i < 8; i++) {
+            const da = (i * Math.PI) / 4;
+            const d = 18 + t / 12;
+            ctx.beginPath();
+            ctx.moveTo(f.x + Math.cos(da) * 14, f.y + Math.sin(da) * 14);
+            ctx.lineTo(f.x + Math.cos(da) * d, f.y + Math.sin(da) * d);
+            ctx.stroke();
+          }
+          break;
+        }
+        case 'mine': // a little drop puff
+          if (t > 400) break;
+          ctx.globalAlpha = 1 - t / 400;
+          ctx.strokeStyle = '#d8d0b0';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(f.x, f.y, 8 + t / 20, 0, Math.PI * 2); ctx.stroke();
           break;
         case 'use': { // the power-up's name floats up from its user
           if (t > 1200) break;
+          if (f.power === 'spray' && t < 150) { // muzzle-flash fan
+            const tk = tankAt(tanks, f.owner);
+            if (tk) {
+              ctx.fillStyle = 'rgba(255,210,80,' + (1 - t / 150) + ')';
+              ctx.beginPath();
+              ctx.moveTo(tk.x, tk.y);
+              ctx.arc(tk.x, tk.y, 60, tk.heading - 0.4, tk.heading + 0.4);
+              ctx.closePath();
+              ctx.fill();
+            }
+          }
+          if (f.power === 'mega' && t < 600) { // hearts burst outward
+            for (let i = 0; i < 6; i++) {
+              const da = (i * Math.PI) / 3;
+              drawHeart(ctx, f.x + Math.cos(da) * (10 + t / 12), f.y + Math.sin(da) * (10 + t / 12), 5, 'rgba(224,51,74,' + (1 - t / 600) + ')');
+            }
+          }
+          if (f.power === 'gauntlet' && t < 400) { // golden snap flash
+            ctx.fillStyle = 'rgba(255,215,80,' + 0.5 * (1 - t / 400) + ')';
+            ctx.fillRect(0, 0, a.width, a.height);
+          }
           const name = POWER_NAMES[f.power] || f.power;
           ctx.globalAlpha = Math.min(1, 2 - t / 600);
           ctx.font = 'bold 18px system-ui, sans-serif';
@@ -846,6 +1095,16 @@
       ctx.fill();
       ctx.restore();
 
+      if (alive && t.frozen > 0) { // freeze ray: encased in an ice block
+        ctx.fillStyle = 'rgba(180,235,255,0.55)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+        ctx.lineWidth = 2;
+        roundRect(-r - 6, -r - 6, 2 * r + 12, 2 * r + 12, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.beginPath(); ctx.moveTo(-r, -r + 6); ctx.lineTo(-r + 10, -r - 2); ctx.moveTo(r - 4, r - 12); ctx.lineTo(r + 2, r - 4); ctx.stroke();
+      }
       if (!alive) {
         ctx.globalAlpha = 1;
         ctx.strokeStyle = '#ffffff';
@@ -877,9 +1136,17 @@
       ctx.restore();
     }
 
-    function drawShell(s, r) {
+    function drawShell(s, r, now) {
       const p = paint(s.owner);
-      if (s.missile) { // a toy rocket with a flame, pointing where it flies
+      if (s.missile) { // a toy rocket with a flame and a smoke trail
+        const sp = Math.hypot(s.vx, s.vy) || 1;
+        for (let i = 1; i <= 6; i++) {
+          const d = i * 9;
+          ctx.fillStyle = 'rgba(200,200,200,' + (0.35 - i * 0.05) + ')';
+          ctx.beginPath();
+          ctx.arc(s.x - (s.vx / sp) * d + Math.sin((now || 0) / 60 + i) * 1.5, s.y - (s.vy / sp) * d, 3 + i * 0.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.save();
         ctx.translate(s.x, s.y);
         ctx.rotate(Math.atan2(s.vy, s.vx));

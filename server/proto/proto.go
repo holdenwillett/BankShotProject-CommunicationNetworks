@@ -62,6 +62,7 @@ type Tank struct {
 	Power   string  `json:"power"`
 	Hearts  int     `json:"hearts"`
 	Boost   float64 `json:"boost"`
+	Frozen  float64 `json:"frozen,omitempty"` // freeze ray: seconds left
 }
 
 // Shell is a live shell; Missile marks a missile power-up.
@@ -161,6 +162,7 @@ type Start struct {
 	Shells  []Shell  `json:"shells"`
 	Pickups []Pickup `json:"pickups"`
 	Walls   []Wall   `json:"walls"`
+	Mines   []Mine   `json:"mines,omitempty"`
 }
 
 // State is a periodic snapshot.
@@ -171,6 +173,7 @@ type State struct {
 	Shells  []Shell  `json:"shells"`
 	Pickups []Pickup `json:"pickups"`
 	Walls   []Wall   `json:"walls"`
+	Mines   []Mine   `json:"mines,omitempty"`
 }
 
 // FX is a one-off effect for the browsers to animate (docs/PROTOCOL.md).
@@ -178,14 +181,16 @@ type State struct {
 type FX struct {
 	Type string `json:"type"`
 	Common
-	Kind   string  `json:"kind"`
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	R      float64 `json:"r,omitempty"`
-	Owner  string  `json:"owner,omitempty"`
-	Target string  `json:"target,omitempty"`
-	Power  string  `json:"power,omitempty"`
-	Hearts int     `json:"hearts,omitempty"` // hurt: hearts left
+	Kind   string       `json:"kind"`
+	X      float64      `json:"x"`
+	Y      float64      `json:"y"`
+	R      float64      `json:"r,omitempty"`
+	Owner  string       `json:"owner,omitempty"`
+	Target string       `json:"target,omitempty"`
+	Power  string       `json:"power,omitempty"`
+	Hearts int          `json:"hearts,omitempty"` // hurt: hearts left
+	Dur    float64      `json:"dur,omitempty"`    // cage, nuke, freeze: seconds the show lasts
+	Points [][2]float64 `json:"points,omitempty"` // laser: the beam path
 }
 
 // Bounce is one wall contact. X, Y is the shell center at contact; VX, VY is
@@ -255,3 +260,12 @@ func R2(v float64) float64 { return math.Round(v*100) / 100 }
 
 // R3 rounds to 3 decimals (headings).
 func R3(v float64) float64 { return math.Round(v*1000) / 1000 }
+
+// Mine is a dropped mine on the field; Armed says whether it can go off yet.
+type Mine struct {
+	ID    int     `json:"id"`
+	Owner string  `json:"owner"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	Armed bool    `json:"armed"`
+}

@@ -35,7 +35,9 @@ func TestDefaultConfigMatchesProtocol(t *testing.T) {
 		PickupRadius: 14, BoostFactor: 2, BoostTime: 6,
 		SprayShells: 5, SpraySpread: 20 * math.Pi / 180,
 		MissileSpeed: 260, BlastRadius: 70,
-		CageTime: 2.5, CageDelay: 0.4, TurretShots: 8}
+		CageDelay: 0.5, CageSpray: 2, NukeDelay: 2,
+		LaserBounces: 3, LaserRange: 2400, FreezeTime: 2.5,
+		MineArm: 0.5, MineTrigger: 30, MineBlast: 60}
 	if c != want {
 		t.Fatalf("DefaultConfig() = %+v, want %+v", c, want)
 	}
