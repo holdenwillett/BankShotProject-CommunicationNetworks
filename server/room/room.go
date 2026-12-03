@@ -53,6 +53,9 @@ type Config struct {
 	DefaultMap string
 	// Rand picks random maps; nil seeds one from the clock.
 	Rand *rand.Rand
+	// FirstTo is the first nextFirstTo, one of AllowedFirstTo; 0 means
+	// DefaultFirstTo.
+	FirstTo int
 }
 
 // Seat IDs. Index 0 of Room.seats is always P1, the host.
@@ -62,6 +65,12 @@ const roomFullMessage = "The room is full: two players are already playing."
 
 // AllowedDelays are the P2 hold settings the host may choose, in ms.
 var AllowedDelays = []int{0, 100, 200}
+
+// AllowedFirstTo are the match lengths the host can pick: first to this many
+// round wins. DefaultFirstTo is used until the host picks.
+var AllowedFirstTo = []int{1, 3, 5}
+
+const DefaultFirstTo = 3
 
 // Room is the room state. Use New.
 type Room struct {
@@ -77,9 +86,16 @@ type Room struct {
 	seq      int64
 	bounceID int
 
+	// Per match: first to match.FirstTo round wins. The delay, map choice and
+	// match length are locked while inMatch; the host changes them while
+	// waiting for an opponent or after a match is decided.
+	nextFirstTo int         // host's selection for the next match
+	inMatch     bool        // from a match's first round until it is decided
+	match       proto.Match // the current (or just decided) match
+
 	// Per round.
 	phase       string // proto.RoomWaiting / RoomPlaying / RoomFinished
-	nextDelay   int    // host's selection for the next round
+	nextDelay   int    // host's selection for the next match
 	activeDelay int    // latched at round start
 	nextMap     string // host's selection: a map ID or proto.MapRandom ("" without a pool)
 	activeMap   string // the round's map ID ("" without a pool)
@@ -108,6 +124,11 @@ func New(cfg Config, log *measure.Log) (*Room, error) {
 		return nil, fmt.Errorf("room: DefaultMap is required with a map pool (a map ID or %q)", proto.MapRandom)
 	case cfg.Maps != nil && !validMapChoice(cfg.Maps, cfg.DefaultMap):
 		return nil, fmt.Errorf("room: DefaultMap %q is not in the map pool", cfg.DefaultMap)
+	case cfg.FirstTo != 0 && !slices.Contains(AllowedFirstTo, cfg.FirstTo):
+		return nil, fmt.Errorf("room: FirstTo %d is not one of %v", cfg.FirstTo, AllowedFirstTo)
+	}
+	if cfg.FirstTo == 0 {
+		cfg.FirstTo = DefaultFirstTo
 	}
 	if cfg.Rand == nil {
 		now := uint64(time.Now().UnixNano())
@@ -120,7 +141,7 @@ func New(cfg Config, log *measure.Log) (*Room, error) {
 		start := time.Now()
 		cfg.Clock = func() time.Duration { return time.Since(start) }
 	}
-	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate), nextMap: cfg.DefaultMap}
+	r := &Room{cfg: cfg, log: log, dt: 1 / float64(cfg.TickRate), nextMap: cfg.DefaultMap, nextFirstTo: cfg.FirstTo}
 	r.newRun()
 	return r, nil
 }
@@ -136,6 +157,8 @@ func (r *Room) newRun() {
 	r.seq = 0
 	r.bounceID = 0
 	r.phase = proto.RoomWaiting
+	r.inMatch = false
+	r.match = proto.Match{}
 	r.world = nil
 	r.tick = 0
 	r.cfg.Logf("run %s: waiting for players", r.runID)
@@ -173,7 +196,7 @@ func (r *Room) Join(c Client) {
 	r.seats[i] = c
 	id := seatIDs[i]
 	c.Send(mustJSON(proto.Welcome{Type: proto.TypeWelcome, PlayerID: id, Host: i == 0,
-		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay, NextMap: r.nextMap}), 0)
+		RunID: r.runID, Room: r.phase, NextDelay: r.nextDelay, NextMap: r.nextMap, NextFirstTo: r.nextFirstTo}), 0)
 	r.cfg.Logf("run %s: %s joined", r.runID, id)
 	if r.seats[0] != nil && r.seats[1] != nil {
 		r.startRound()
@@ -208,7 +231,8 @@ func (r *Room) Leave(c Client) {
 // P2's queue still keeps it behind any gameplay message held before it.
 func (r *Room) sendLobby(i int, message string) {
 	r.seats[i].Send(mustJSON(proto.Lobby{Type: proto.TypeLobby, Room: r.phase, NextDelay: r.nextDelay,
-		PlayerID: seatIDs[i], Host: i == 0, RunID: r.runID, NextMap: r.nextMap, Message: message}), 0)
+		PlayerID: seatIDs[i], Host: i == 0, RunID: r.runID, NextMap: r.nextMap, NextFirstTo: r.nextFirstTo,
+		Message: message}), 0)
 }
 
 // validMapChoice reports whether id is a map in pool or proto.MapRandom.
@@ -220,9 +244,9 @@ func validMapChoice(pool *maps.Pool, id string) bool {
 	return ok
 }
 
-// setMap changes the next round's map, like setDelay: only the host, only
-// between rounds, only a map in the pool or "random". An accepted choice is
-// echoed to both players; a refused one is answered to the sender.
+// setMap changes the next match's map choice, like setDelay: only the host,
+// only between matches, only a map in the pool or "random". A "random" choice
+// still picks a new map every round of the match.
 func (r *Room) setMap(seat int, mapID string) {
 	var why string
 	switch {
@@ -230,49 +254,75 @@ func (r *Room) setMap(seat int, mapID string) {
 		why = "No maps are loaded on this server."
 	case seat != 0:
 		why = "Only the host can change the map."
-	case r.phase == proto.RoomPlaying:
-		why = "The map can only change between rounds."
+	case r.inMatch:
+		why = "The map can only change between matches."
 	case !validMapChoice(r.cfg.Maps, mapID):
 		why = fmt.Sprintf("%q is not a map on this server.", mapID)
 	default:
 		r.nextMap = mapID
 		r.cfg.Logf("run %s: next map set to %s", r.runID, mapID)
-		for i, s := range r.seats {
-			if s != nil {
-				r.sendLobby(i, "")
-			}
-		}
-		return
 	}
-	r.cfg.Logf("run %s: setMap %q from %s refused: %s", r.runID, mapID, seatIDs[seat], why)
-	r.sendLobby(seat, why)
+	if why != "" {
+		r.cfg.Logf("run %s: setMap %q from %s refused: %s", r.runID, mapID, seatIDs[seat], why)
+	}
+	r.answerSetting(seat, why)
 }
 
-// setDelay changes the next round's P2 delay. Only the host may, only between
-// rounds, and only to an offered value. An accepted value is echoed to both
-// players; a refused one is answered to the sender with the unchanged value,
-// so its selector snaps back.
+// setDelay changes the next match's P2 delay. Only the host may, only between
+// matches, and only to an offered value.
 func (r *Room) setDelay(seat int, delayMs int) {
 	var why string
 	switch {
 	case seat != 0:
 		why = "Only the host can change the delay."
-	case r.phase == proto.RoomPlaying:
-		why = "The delay can only change between rounds."
+	case r.inMatch:
+		why = "The delay can only change between matches."
 	case !slices.Contains(AllowedDelays, delayMs):
 		why = fmt.Sprintf("%d ms is not one of the offered delays.", delayMs)
 	default:
 		r.nextDelay = delayMs
 		r.cfg.Logf("run %s: next P2 delay set to %d ms", r.runID, delayMs)
-		for i, s := range r.seats {
-			if s != nil {
-				r.sendLobby(i, "")
-			}
-		}
+	}
+	if why != "" {
+		r.cfg.Logf("run %s: setDelay %d from %s refused: %s", r.runID, delayMs, seatIDs[seat], why)
+	}
+	r.answerSetting(seat, why)
+}
+
+// setFirstTo changes the next match's length (first to n round wins). Only
+// the host may, only between matches, and only to an offered value.
+func (r *Room) setFirstTo(seat int, n int) {
+	var why string
+	switch {
+	case seat != 0:
+		why = "Only the host can change the match length."
+	case r.inMatch:
+		why = "The match length can only change between matches."
+	case !slices.Contains(AllowedFirstTo, n):
+		why = fmt.Sprintf("First to %d is not one of the offered match lengths.", n)
+	default:
+		r.nextFirstTo = n
+		r.cfg.Logf("run %s: next match first to %d", r.runID, n)
+	}
+	if why != "" {
+		r.cfg.Logf("run %s: setFirstTo %d from %s refused: %s", r.runID, n, seatIDs[seat], why)
+	}
+	r.answerSetting(seat, why)
+}
+
+// answerSetting replies to a host setting change. An accepted change (why is
+// "") is echoed to both players; a refused one is answered to the sender only,
+// with the unchanged values and why, so its selector snaps back.
+func (r *Room) answerSetting(seat int, why string) {
+	if why != "" {
+		r.sendLobby(seat, why)
 		return
 	}
-	r.cfg.Logf("run %s: setDelay %d from %s refused: %s", r.runID, delayMs, seatIDs[seat], why)
-	r.sendLobby(seat, why)
+	for i, s := range r.seats {
+		if s != nil {
+			r.sendLobby(i, "")
+		}
+	}
 }
 
 // Handle processes one browser message that arrived at time at (server clock).
@@ -307,6 +357,8 @@ func (r *Room) Handle(c Client, data []byte, at time.Duration) {
 		r.setDelay(i, in.DelayMs)
 	case proto.TypeSetMap:
 		r.setMap(i, in.MapID)
+	case proto.TypeSetFirstTo:
+		r.setFirstTo(i, in.FirstTo)
 	default:
 		r.cfg.Logf("%s sent unknown message type %q", id, in.Type)
 	}
@@ -319,8 +371,10 @@ func (r *Room) inCurrentRound(in proto.Inbound) bool {
 }
 
 // restart starts the next round when the host asks for it after the current
-// round finished. Anything else (guest, wrong round, a second click, a delay
-// that is not offered, a missing opponent) is ignored.
+// round finished: the match's next round, or the first round of a new match
+// once the last one is decided. Only a new match takes the restart's delay;
+// mid-match the match's delay stays. Anything else (guest, wrong round, a
+// second click, a delay that is not offered, a missing opponent) is ignored.
 func (r *Room) restart(seat int, in proto.Inbound) {
 	var why string
 	switch {
@@ -335,7 +389,9 @@ func (r *Room) restart(seat int, in proto.Inbound) {
 	case r.seats[1] == nil:
 		why = "no opponent"
 	default:
-		r.nextDelay = in.DelayMs
+		if !r.inMatch {
+			r.nextDelay = in.DelayMs
+		}
 		r.startRound()
 		return
 	}
@@ -374,9 +430,10 @@ func (r *Room) Tick() {
 // endRound freezes the scene and tells both players the result.
 func (r *Room) endRound(res game.Result) {
 	r.phase = proto.RoomFinished
+	r.scoreRound(res.Winner)
 	r.broadcast(proto.End{Type: proto.TypeEnd, Common: r.common(),
 		Winner: proto.Opt(res.Winner), Shooter: proto.Opt(res.Shooter), Eliminated: proto.Opt(res.Eliminated),
-		Tanks: r.tanks(), Shells: r.shells()})
+		Match: r.match, Tanks: r.tanks(), Shells: r.shells()})
 	if res.Winner == "" {
 		r.cfg.Logf("run %s: round %d ended in a draw", r.runID, r.roundID)
 		return
@@ -384,11 +441,37 @@ func (r *Room) endRound(res game.Result) {
 	r.cfg.Logf("run %s: round %d won by %s (%s hit by %s)", r.runID, r.roundID, res.Winner, res.Eliminated, res.Shooter)
 }
 
+// scoreRound gives the round's winner a point ("" is a draw: nobody scores)
+// and decides the match once a player reaches its FirstTo.
+func (r *Room) scoreRound(winner string) {
+	var wins int
+	switch winner {
+	case seatIDs[0]:
+		r.match.Score.P1++
+		wins = r.match.Score.P1
+	case seatIDs[1]:
+		r.match.Score.P2++
+		wins = r.match.Score.P2
+	default:
+		return
+	}
+	if wins >= r.match.FirstTo {
+		r.match.Winner = proto.Opt(winner)
+		r.inMatch = false
+		r.cfg.Logf("run %s: match won by %s %d–%d (first to %d)", r.runID, winner,
+			r.match.Score.P1, r.match.Score.P2, r.match.FirstTo)
+	}
+}
+
 // Shutdown finalizes every pending log row.
 func (r *Room) Shutdown() { r.log.FinalizeAll() }
 
 func (r *Room) startRound() {
 	r.roundID++
+	if !r.inMatch {
+		r.inMatch = true
+		r.match = proto.Match{FirstTo: r.nextFirstTo}
+	}
 	r.activeDelay = r.nextDelay
 	r.phase = proto.RoomPlaying
 	r.tick = 0
@@ -417,6 +500,7 @@ func (r *Room) startRound() {
 	r.broadcast(proto.Start{Type: proto.TypeStart, Common: r.common(),
 		Arena:  proto.Arena{Width: g.Width, Height: g.Height, TankRadius: g.TankRadius, ShellRadius: g.ShellRadius},
 		Map:    info,
+		Match:  r.match,
 		Tanks:  r.tanks(),
 		Shells: r.shells()})
 	r.cfg.Logf("run %s: round %d started, P2 delay %d ms, map %q", r.runID, r.roundID, r.activeDelay, r.activeMap)

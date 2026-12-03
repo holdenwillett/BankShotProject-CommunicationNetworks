@@ -31,6 +31,7 @@ const (
 	TypeRestart     = "restart"
 	TypeBounceDrawn = "bounceDrawn"
 	TypeSetMap      = "setMap"
+	TypeSetFirstTo  = "setFirstTo"
 )
 
 // MapRandom as nextMap / setMap.mapId: a random map each round, never the
@@ -66,26 +67,28 @@ type Shell struct {
 
 // Welcome is the first message to a seated browser.
 type Welcome struct {
-	Type      string `json:"type"`
-	PlayerID  string `json:"playerId"`
-	Host      bool   `json:"host"`
-	RunID     string `json:"runId"`
-	Room      string `json:"room"`
-	NextDelay int    `json:"nextDelay"`
-	NextMap   string `json:"nextMap,omitempty"` // map ID or "random"; omitted without a map pool
+	Type        string `json:"type"`
+	PlayerID    string `json:"playerId"`
+	Host        bool   `json:"host"`
+	RunID       string `json:"runId"`
+	Room        string `json:"room"`
+	NextDelay   int    `json:"nextDelay"`
+	NextMap     string `json:"nextMap,omitempty"` // map ID or "random"; omitted without a map pool
+	NextFirstTo int    `json:"nextFirstTo"`       // round wins the next match is played to
 }
 
 // Lobby updates lobby state, echoes setDelay, and announces host promotion.
 // The server always fills the seat fields so the client never keeps a stale one.
 type Lobby struct {
-	Type      string `json:"type"`
-	Room      string `json:"room"`
-	NextDelay int    `json:"nextDelay"`
-	PlayerID  string `json:"playerId"`
-	Host      bool   `json:"host"`
-	RunID     string `json:"runId"`
-	NextMap   string `json:"nextMap,omitempty"` // map ID or "random"; omitted without a map pool
-	Message   string `json:"message,omitempty"`
+	Type        string `json:"type"`
+	Room        string `json:"room"`
+	NextDelay   int    `json:"nextDelay"`
+	PlayerID    string `json:"playerId"`
+	Host        bool   `json:"host"`
+	RunID       string `json:"runId"`
+	NextMap     string `json:"nextMap,omitempty"` // map ID or "random"; omitted without a map pool
+	NextFirstTo int    `json:"nextFirstTo"`
+	Message     string `json:"message,omitempty"`
 }
 
 // Notice is a full or error message.
@@ -126,6 +129,7 @@ type Start struct {
 	Common
 	Arena  Arena    `json:"arena"`
 	Map    *MapInfo `json:"map,omitempty"`
+	Match  Match    `json:"match"`
 	Tanks  []Tank   `json:"tanks"`
 	Shells []Shell  `json:"shells"`
 }
@@ -159,8 +163,23 @@ type End struct {
 	Winner     *string `json:"winner"`
 	Shooter    *string `json:"shooter"`
 	Eliminated *string `json:"eliminated"`
+	Match      Match   `json:"match"` // score after this round
 	Tanks      []Tank  `json:"tanks"`
 	Shells     []Shell `json:"shells"`
+}
+
+// Match is the score of the match a round belongs to: first to FirstTo round
+// wins. Winner is null until a player reaches FirstTo.
+type Match struct {
+	FirstTo int     `json:"firstTo"`
+	Score   Score   `json:"score"`
+	Winner  *string `json:"winner"`
+}
+
+// Score counts round wins; a draw scores for nobody.
+type Score struct {
+	P1 int `json:"P1"`
+	P2 int `json:"P2"`
 }
 
 // Opt returns nil for "" (sent as JSON null) and a pointer to s otherwise.
@@ -181,6 +200,7 @@ type Inbound struct {
 	RunID    string `json:"runId"`
 	BounceID int    `json:"bounceId"`
 	MapID    string `json:"mapId"`
+	FirstTo  int    `json:"firstTo"`
 }
 
 // R2 rounds to 2 decimals so captured frames stay short and readable.

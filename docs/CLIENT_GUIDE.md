@@ -1,9 +1,9 @@
 # Client guide: cleaning up the browser side
 
-**Status: PROPOSAL from Henry's side (written with Claude), Dec 1. Holden, and Holden's agents, please
-evaluate it before restructuring `public/`. The final call on the client is Holden's.** If you disagree
-with something, say why in the Process Log or edit this file. Then tell Henry, because the measurement
-depends on parts of the client.
+**Status:** written Dec 1 as a proposal from Henry's side, with Claude. Since Dec 2 Henry and Holden
+both work on the whole stack (`AGENTS.md`), so read this before restructuring `public/`, whoever you
+are. If you disagree with something, say why in the Process Log or edit this file. Have the other
+person review the PR, because the measurement depends on parts of the client.
 
 ## What the server expects from the client today
 
@@ -72,5 +72,5 @@ Suggested cleanup, in order of value:
       guest cannot restart or change the delay.
 - [ ] `?debug` frame time and long-frame count are no worse than the baseline.
 - [ ] `docs/PROTOCOL.md` updated if any message changed. Then `make test` on the server side.
-- [ ] Ask Henry to run `make homelab` (or run it yourself with the `homelab` ssh alias) so the homelab
-      serves the new client.
+- [ ] After the PR is reviewed and merged, the homelab serves the new client on its own (automatic
+      deploy; check the Actions tab). `make homelab` still works by hand.

@@ -325,6 +325,27 @@ _No team test results recorded yet._
 - Kept: outside the repo, the old `Bankshot/repo` clone and the Node-era
   `Bankshot_Implementation_Plan.md` are duplicates, but deleting them is Holden's call.
 
+### 2026-12-02: Matches, first to N round wins (decision + build, not a test result)
+- Decided by: Henry.
+  - A match is first to 1, 3 or 5 round wins; the host picks, and the default is 3. A draw scores
+    for nobody.
+  - Between rounds the host clicks **Next round**; after a match is decided, **New match** resets
+    the score.
+  - The P2 delay, map choice and match length are locked for the whole match, so one match is one
+    delay setting.
+- What was built:
+  - **`server/room`:** match state, `setFirstTo`, and the lock on `setDelay`/`setMap`.
+    Mid-match, `restart` keeps the match's delay.
+  - **`server/proto`:** `match` on `start` and `end`, `nextFirstTo` on `welcome` and `lobby`.
+  - **Client:** a "First to" selector, the score in the HUD, and "wins the round" or "wins the
+    match" on the scorecard. The selectors only show between matches.
+  - **Tests:** `server/room/match_test.go`, plus `TestFirstToSelectMatchesServer`, which keeps the
+    selector's options equal to `room.AllowedFirstTo`.
+- What Claude checked: `make test`, and a local server with two Chrome tabs. A first-to-3 match
+  went 3–0 with Next round between rounds, the delay stayed locked, and then a New match was played
+  at first to 1 and 100 ms. Not a team test.
+- Assumption status: no assumption changed. The timing CSV and measurement path are unchanged.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.

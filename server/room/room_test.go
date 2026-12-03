@@ -67,8 +67,11 @@ func newRoomClock(ts *TestShell, clk *fakeClock) (*Room, *sink) {
 		TickRate:      60,
 		SnapshotEvery: 3,
 		TestShell:     ts,
-		NewRunID:      func() string { n++; return fmt.Sprintf("run-%d", n) },
-		Logf:          func(string, ...any) {},
+		// First to 1: every round is a whole match, so these tests may change
+		// settings between rounds (match_test.go covers longer matches).
+		FirstTo:  1,
+		NewRunID: func() string { n++; return fmt.Sprintf("run-%d", n) },
+		Logf:     func(string, ...any) {},
 	}, measure.NewLog(s))
 	if err != nil {
 		panic(err) // test setup only

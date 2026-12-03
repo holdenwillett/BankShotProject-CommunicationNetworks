@@ -50,6 +50,7 @@ func mapConfig(t *testing.T, defaultMap string) Config {
 		Game: game.DefaultConfig(), TickRate: 60, SnapshotEvery: 3,
 		NewRunID: func() string { n++; return fmt.Sprintf("run-%d", n) },
 		Maps:     testPool(t), DefaultMap: defaultMap, Rand: rand.New(rand.NewPCG(7, 11)),
+		FirstTo: 1, // every round a whole match; match_test.go overrides it
 	}
 }
 
