@@ -63,6 +63,12 @@
     seenBounces: new Set(), // every key ever received in this run (dedup)
     latestBounceId: null,
 
+    // Power-ups (Holden, Dec 2).
+    pickups: [], // on the field: { id, kind, x, y }
+    walls: [], // wall power-up cage pieces: { x, y, length, width }
+    fx: [], // one-off effects to animate: { kind, x, y, r, owner, target, power, recvAt }
+    reloadEndsAt: 0, // performance.now() when this player's reload finishes
+
     axes: { drive: 0, turn: 0 },
     sentInput: { drive: 0, turn: 0 },
 
@@ -91,6 +97,11 @@
     onFire() {
       if (st.room === 'playing' && st.roundId !== null && !st.result) {
         send({ type: 'fire', roundId: st.roundId });
+      }
+    },
+    onUse() { // E: use the held power-up (the server ignores it with none held)
+      if (st.room === 'playing' && st.roundId !== null && !st.result) {
+        send({ type: 'use', roundId: st.roundId });
       }
     },
   });
@@ -181,6 +192,19 @@
     st.seenBounces.clear();
     st.latestBounceId = null;
     st.sentInput = { drive: 0, turn: 0 };
+    st.pickups = [];
+    st.walls = [];
+    st.fx = [];
+    st.reloadEndsAt = 0;
+  }
+
+  // Keeps this player's reload countdown smooth between 20 Hz snapshots.
+  function trackReload() {
+    const me = st.tanks.find((t) => t.id === st.playerId);
+    if (!me || typeof me.reload !== 'number') return;
+    const ends = performance.now() + me.reload * 1000;
+    if (me.reload <= 0) st.reloadEndsAt = 0;
+    else if (Math.abs(ends - st.reloadEndsAt) > 120) st.reloadEndsAt = ends;
   }
 
   // Returns false if the gameplay message is out of order (seq not increasing).
@@ -266,6 +290,10 @@
         st.match = msg.match || null;
         st.tanks = msg.tanks || [];
         st.shells = msg.shells || [];
+        st.pickups = msg.pickups || [];
+        st.walls = msg.walls || [];
+        st.fx = [];
+        trackReload();
         st.result = null;
         st.room = 'playing';
         st.restartSent = false;
@@ -291,8 +319,18 @@
         if (st.result) return; // scene is frozen after end
         st.tanks = msg.tanks || st.tanks;
         st.shells = msg.shells || [];
+        if (msg.pickups) st.pickups = msg.pickups;
+        if (msg.walls) st.walls = msg.walls;
+        trackReload();
         if (typeof msg.delayMs === 'number') st.activeDelay = msg.delayMs;
         return; // snapshots don't change the screens; skip the DOM update
+
+      case 'fx':
+        if (!sameRun(msg) || msg.roundId !== st.roundId) return;
+        checkSeq(msg);
+        st.fx.push({ kind: msg.kind, x: msg.x, y: msg.y, r: msg.r, owner: msg.owner, target: msg.target,
+          power: msg.power, recvAt: performance.now() });
+        return; // drawn by the next frames; no DOM work here
 
       case 'bounce': {
         if (!sameRun(msg)) return;
@@ -323,7 +361,7 @@
           return;
         }
         checkSeq(msg);
-        st.result = { winner: msg.winner, shooter: msg.shooter, eliminated: msg.eliminated };
+        st.result = { winner: msg.winner, shooter: msg.shooter, eliminated: msg.eliminated, cause: msg.cause || null };
         if (msg.match) st.match = msg.match;
         if (msg.tanks) st.tanks = msg.tanks;
         if (msg.shells) st.shells = msg.shells;
@@ -406,16 +444,43 @@
     return SPAWNS;
   }
 
+  const BURST_SHOTS = 3; // docs/PROTOCOL.md: 3 shots, then a 2 s reload
+  const RELOAD_S = 2;
+  const FX_KEEP_MS = 1500;
+
+  // This player's bottom-left HUD: burst/reload ring and held power-up.
+  function selfHud(now) {
+    const me = st.tanks.find((t) => t.id === st.playerId);
+    if (!me || me.alive === false) return null;
+    const left = Math.max(0, (st.reloadEndsAt - now) / 1000);
+    return {
+      ammo: typeof me.ammo === 'number' ? me.ammo : BURST_SHOTS,
+      burst: BURST_SHOTS,
+      reloadFrac: left > 0 ? Math.min(1, 1 - left / RELOAD_S) : null,
+      reloadLeft: left,
+      power: me.power || '',
+      hearts: typeof me.hearts === 'number' ? me.hearts : 0,
+      color: R.PAINT[me.id] ? R.PAINT[me.id].body : '#333',
+    };
+  }
+
   function buildScene(cueViews) {
     const inRound = st.screen === 'playing' || st.screen === 'result';
     const you = st.playerId;
+    const now = performance.now();
+    st.fx = st.fx.filter((f) => now - f.recvAt < FX_KEEP_MS);
     return {
+      now,
       arena: st.arena,
       surface: currentSurface(),
       obstacles: inRound && st.map && Array.isArray(st.map.obstacles) ? st.map.obstacles : [],
       you,
       tanks: inRound ? st.tanks : idleTanks(),
       shells: inRound ? st.shells : [],
+      pickups: inRound ? st.pickups : [],
+      walls: inRound ? st.walls : [],
+      fx: inRound ? st.fx.map((f) => Object.assign({ age: now - f.recvAt }, f)) : [],
+      self: st.screen === 'playing' ? selfHud(now) : null,
       cues: cueViews,
       latestBounceId: st.latestBounceId,
       hud: {
@@ -507,8 +572,22 @@
       return { title: 'Draw', color: null, cause: 'Both tanks were hit at the same moment. Nobody scores.', you: '' };
     }
     let cause = '';
-    if (r.eliminated && r.eliminated === r.shooter) cause = r.eliminated + ' was hit by their own ricochet.';
-    else if (r.eliminated && r.shooter) cause = r.eliminated + ' was hit by ' + r.shooter + "'s shell.";
+    const self = r.eliminated && r.eliminated === r.shooter;
+    const v = r.eliminated;
+    switch (r.cause) {
+      case 'missile':
+        cause = self ? v + ' was caught in their own missile blast.' : v + " was caught in " + r.shooter + "'s missile blast.";
+        break;
+      case 'gauntlet':
+        cause = self ? r.shooter + "'s gauntlet snapped " + v + ' (themself).' : v + ' was snapped by ' + r.shooter + "'s gauntlet.";
+        break;
+      case 'turret':
+        cause = v + ' was walled in and shot by ' + r.shooter + "'s turrets.";
+        break;
+      default:
+        if (self) cause = v + ' was hit by their own ricochet.';
+        else if (v && r.shooter) cause = v + ' was hit by ' + r.shooter + "'s shell.";
+    }
     const you = st.playerId ? (r.winner === st.playerId ? 'You win the round.' : 'You were knocked out.') : '';
     return { title: R.NAMES[r.winner] + ' wins the round', color: R.PAINT[r.winner].body, cause, you };
   }
@@ -628,6 +707,14 @@
     if (send({ type: 'restart', roundId: st.roundId, delayMs: st.nextDelay })) st.restartSent = true;
     updateScreens();
   });
+  // Holden, Dec 2: Space must not press Restart (it is the fire key). A
+  // button activates on Space unless both key events are cancelled; Enter
+  // and clicks still work.
+  for (const type of ['keydown', 'keyup']) {
+    $('restart-btn').addEventListener(type, (e) => {
+      if (e.code === 'Space') e.preventDefault();
+    });
+  }
 
   // ---------------------------------------------------------------- debug panel
   // Throttled so DOM work does not compete with the render loop.

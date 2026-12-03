@@ -17,6 +17,7 @@ func stepN(w *World, n int) Events {
 		ev := w.Step(dt)
 		all.Bounces = append(all.Bounces, ev.Bounces...)
 		all.Hits = append(all.Hits, ev.Hits...)
+		all.Effects = append(all.Effects, ev.Effects...)
 		if ev.Result != nil {
 			all.Result = ev.Result
 		}

@@ -1,37 +1,65 @@
 {
-  "comment": "Bankshot map pool (Holden, Dec 2). Three maps; one is picked at random each round. Arena 960 x 540, origin top-left, +y down. 'obstacles' are fixed boxes; 'random' places 'count' more boxes at new random positions every round (shapes picked from 'shapes'; 'turn' lets a shape be placed horizontally or vertically). Boxes are centered at x,y with 'length' along x and 'width' along y (rotation 0). Spawns are tank centers; heading in radians, 0 = facing right. Placement rules: server/maps. See docs/PROTOCOL.md.",
+  "comment": "Bankshot map pool (Holden, Dec 2). Toy tanks on a real surface: every map scatters themed props (random section) and 2 power-ups (powerUps) at new random positions every round. Arena 960 x 540, origin top-left, +y down. Props are boxes centered at x,y with 'length' along x and 'width' along y; 'turn' lets a shape be placed rotated a quarter turn. 'kind' is what the client draws. Spawns are tank centers; heading in radians, 0 = facing right. Placement rules: server/maps. Evidence runs use the server's -evidence flag (no props, no power-ups). See docs/PROTOCOL.md.",
   "maps": [
     {
-      "id": "open-table",
-      "name": "Open table",
+      "id": "desk",
+      "name": "Desk",
       "surface": "wood",
       "spawns": [
         { "id": "P1", "x": 160, "y": 270, "heading": 0 },
         { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
       ],
-      "obstacles": []
+      "obstacles": [],
+      "random": {
+        "count": 5,
+        "turn": true,
+        "shapes": [
+          { "length": 170, "width": 14, "kind": "pencil" },
+          { "length": 44, "width": 26, "kind": "eraser" },
+          { "length": 110, "width": 80, "kind": "book" }
+        ]
+      },
+      "powerUps": 2
     },
     {
-      "id": "scattered-blocks",
-      "name": "Scattered blocks",
+      "id": "kitchen-floor",
+      "name": "Kitchen floor",
       "surface": "tile",
       "spawns": [
         { "id": "P1", "x": 160, "y": 270, "heading": 0 },
         { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
       ],
       "obstacles": [],
-      "random": { "count": 4, "shapes": [{ "length": 60, "width": 60 }], "turn": false }
+      "random": {
+        "count": 6,
+        "turn": true,
+        "shapes": [
+          { "length": 40, "width": 40, "kind": "dice" },
+          { "length": 64, "width": 32, "kind": "domino" },
+          { "length": 72, "width": 36, "kind": "lego" }
+        ]
+      },
+      "powerUps": 2
     },
     {
-      "id": "scattered-bars",
-      "name": "Scattered bars",
+      "id": "toy-box",
+      "name": "Toy box",
       "surface": "wood",
       "spawns": [
         { "id": "P1", "x": 160, "y": 270, "heading": 0 },
         { "id": "P2", "x": 800, "y": 270, "heading": 3.141593 }
       ],
       "obstacles": [],
-      "random": { "count": 3, "shapes": [{ "length": 160, "width": 26 }], "turn": true }
+      "random": {
+        "count": 5,
+        "turn": true,
+        "shapes": [
+          { "length": 52, "width": 52, "kind": "block" },
+          { "length": 72, "width": 36, "kind": "lego" },
+          { "length": 120, "width": 16, "kind": "crayon" }
+        ]
+      },
+      "powerUps": 2
     }
   ]
 }

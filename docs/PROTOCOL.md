@@ -26,12 +26,44 @@ All messages are JSON text frames on one WebSocket per browser, opened at
 | `lobby` | `room`, `nextDelay`, `nextMap`, `nextFirstTo`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay`, `setMap` or `setFirstTo` and to announce host promotion. |
 | `full` | `message` | Shows the message; the client does not take a seat. The server then closes that connection normally. |
 | `error` | `message` | Shows the message. |
-| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `map` `{id,name,surface,obstacles}`, `match` `{firstTo, score: {P1, P2}, winner: null}`, `tanks`, `shells` | Begins a round. `match.score` is the score before this round. Clears the winner and held-input state. Re-sends any keys still held. |
-| `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells` | Replaces tank and shell positions. No interpolation or prediction. |
+| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `map` `{id,name,surface,obstacles}`, `match` `{firstTo, score: {P1, P2}, winner: null}`, `tanks`, `shells`, `pickups`, `walls` | Begins a round. `match.score` is the score before this round. Clears the winner and held-input state. Re-sends any keys still held. |
+| `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells`, `pickups`, `walls` | Replaces tank, shell, pickup and cage-wall positions. No interpolation or prediction. |
+| `fx` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `kind`, `x`, `y`, `r`, `owner`, `target`, `power`, `hearts` | A one-off effect to animate, sent from the tick it happens (like `bounce`, but never logged or confirmed). Kinds below. |
 | `bounce` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `bounceId`, `shellId`, `x`, `y`, `vx`, `vy` | Queues a cue. `x,y` = **shell center at the moment of contact**. `vx,vy` = outgoing velocity. |
 | `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `match` `{firstTo, score: {P1, P2}, winner}` (score after this round; `winner` is `"P1"`/`"P2"` once a player reaches `firstTo`, else `null`), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result, and the match winner if this round decided it. Undrawn cues are still drawn and confirmed. |
 
-Tank: `{ id, x, y, heading, alive }`. Shell: `{ id, x, y, vx, vy, owner }`.
+Tank: `{ id, x, y, heading, alive, ammo, reload, power, hearts, boost }`. Shell: `{ id, x, y, vx, vy, owner, missile }`.
+Pickup: `{ id, kind, x, y }`. Wall (a cage piece): `{ x, y, length, width }`. `end` also has `cause`
+(`null` for a plain shell hit, else `"missile"`, `"gauntlet"` or `"turret"`).
+
+**Shots and abilities (decided by Holden, Dec 2).**
+- **Hearts:** every tank starts a round with 3 `hearts`. Each hit (a shell, one missile blast, one
+  turret shell) costs one heart; the hit that takes the last one eliminates the tank and ends the
+  round. Two tanks losing their last heart in the same tick is still a draw. The gauntlet ignores
+  hearts. A tank that loses a heart and survives produces an `fx` `hurt`.
+- **Burst and reload:** a tank fires up to 3 shells, at least 0.4 s apart. The third starts a 2 s
+  reload with no firing; after it, or after 2 s without firing, the tank has 3 shots again. `ammo` is
+  the shots left (0–3), and `reload` is the reload seconds left (0 when ready). The client draws it as
+  a ring in the bottom-left of that player's own screen.
+- **Bounces:** a shell bounces at most 3 times. Its 4th wall or prop contact removes it, with no
+  `bounce` message. Shell lifetime is 10 s, so a shell gets its 3 bounces. Missiles never bounce.
+- **Props:** every map places themed toy and household props (`obstacles[].kind`: `pencil`,
+  `eraser`, `book`, `dice`, `domino`, `lego`, `block`, `crayon`) at new random positions every round.
+  They are still axis-aligned boxes for physics.
+- **Power-ups:** 2 pickups per round at random clear spots. A tank picks one up by driving over it
+  while holding nothing (`power` is the held kind, `""` if none). **E** sends `use`:
+  | kind | effect |
+  |---|---|
+  | `spray` | 5 shells in a fan (±20°) from the barrel; doesn't use ammo |
+  | `missile` | one missile at 260 units/s; on its first contact with a wall, prop or tank (not its shooter at launch) it explodes. Every tank within 70 units is hit, the shooter included |
+  | `mega` | health boost: sets the tank's `hearts` to 6 |
+  | `gauntlet` | eliminates half of the live tanks, rounded down and chosen at random, possibly the user. Ignores hearts |
+  | `speed` | double tank speed for 6 s (`boost` = seconds left) |
+  | `wall` | cages a random opponent in 4 `walls` for 2.5 s; after 0.4 s, 8 turret shells fire inward from all sides |
+- **fx kinds:** `pickup` (`x,y`, `owner`, `power`), `use` (`owner`, `power`), `explosion` (`x,y,r`),
+  `hurt` (`target` lost a heart; `hearts` left), `snap` (gauntlet, `target`), `cage` (`x,y`, `target`), `turret`.
+- **Evidence mode:** the server flag `-evidence` plays every map with no props and no pickups, so
+  the 0/100/200 ms runs share one identical layout (Process Log A15). Burst and bounce rules stay on.
 
 **Ordering for P2 (agreed Dec 1).** The P2 delay holds `start`, `state`, `bounce` and `end`. P2's
 `lobby` messages go through the same first-in, first-out queue with no extra hold, so a `lobby` can
@@ -44,9 +76,12 @@ is held.
   the arena, tank-sized gaps, clear spawns).
   | id | surface | props |
   |---|---|---|
-  | `open-table` | wood | none: the same every round, for the evidence runs |
-  | `scattered-blocks` | tile | 4 blocks, 60 × 60, at new random positions every round |
-  | `scattered-bars` | wood | 3 bars, 160 × 26, new random positions, each randomly horizontal or vertical |
+  | `desk` | wood | 5 of: pencils, erasers, books |
+  | `kitchen-floor` | tile | 6 of: dice, dominoes, LEGO bricks |
+  | `toy-box` | wood | 5 of: alphabet blocks, LEGO bricks, crayons |
+
+  Every map places its props at new random positions every round (either orientation) and 2
+  power-ups. Evidence runs use the server's `-evidence` flag instead of a special map.
 - **Random props:** a map's optional `random: { count, shapes: [{ length, width }], turn }` adds
   `count` props that move every round, including each Restart and when the host locks that map. At
   round start, the server's `maps.Map.Place` picks whole-unit positions that obey the same rules as
@@ -54,13 +89,13 @@ is held.
   spawn is at least 30 from a prop. With `turn`, a shape may be placed with length and width swapped.
   `maps.Load` lays out 200 test rounds per map at startup, so a map whose props can't always fit
   stops the server. The browsers only ever see the placed result, in `start.map.obstacles`.
-- **Choice (decided by Henry, Dec 2):** `nextMap` is a map ID or `"random"`. The server starts with
-  `-map` (default `open-table`), so evidence runs stay on one map unless the host opts in. With
+- **Choice (decided by Henry, Dec 2; default changed by Holden, Dec 2):** `nextMap` is a map ID or
+  `"random"`. The server starts with `-map` (default `random`); evidence runs add `-evidence`. With
   `"random"`, every round, including each Restart, gets a uniformly random map, never the same one
   twice in a row. `nextMap` is omitted when the server has no map pool.
 - **On the wire:** every `start` carries `map` = `{ id, name, surface, obstacles: [{ x, y, length,
   width, rotation }] }`, and the tanks start at that map's `spawns`. `obstacles` is always an array
-  (`[]` on `open-table`) and holds this round's positions: fixed props plus the random ones placed for
+  (`[]` with `-evidence`) and holds this round's positions: fixed props plus the random ones placed for
   this round. Both browsers draw it, and the simulation uses the same boxes. Each obstacle is a solid box centered at `x,y`, `length` along x and `width`
   along y; `rotation` is always 0.
 - **Physics:** a shell bounces off a prop with the same `bounce` message as a wall, one bounce ID per
@@ -102,6 +137,9 @@ Decided by Henry, Dec 2.
 | `setMap` | `mapId` (a map ID or `"random"`) | Host chooses the next match's map between matches. With `"random"`, every round of the match still gets a random map. Accepted: both players get a `lobby` with the new `nextMap`. Refused (guest, during a match, unknown map, no map pool): only the sender gets a `lobby` with the unchanged `nextMap` and a `message`. The host picks it from the "Next match's map" selector on the waiting screen and the match-over scorecard (three maps and Random); the selector shows the echoed `nextMap`. |
 | `setFirstTo` | `firstTo` (1/3/5) | Host chooses the next match's length (first to N round wins) between matches. Accepted: both players get a `lobby` with the new `nextFirstTo`. Refused (guest, during a match, value not offered): only the sender gets a `lobby` with the unchanged `nextFirstTo` and a `message`. |
 | `bounceDrawn` | `runId`, `roundId`, `bounceId` | Once per cue, right after the animation frame that first draws it returns from its canvas calls. |
+| `use` | `roundId` | Once per **E** press (key repeat ignored): use the held power-up. Ignored with none held. |
+
+Space no longer activates the host's Restart button (Holden, Dec 2); use a click or Enter.
 
 The client sends no timestamps. The server supplies the player identity from the socket and the
 arrival time (see the implementation plan, §5).

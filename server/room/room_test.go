@@ -63,7 +63,7 @@ func newRoomClock(ts *TestShell, clk *fakeClock) (*Room, *sink) {
 	r, err := New(Config{
 		Clock:         clk.read,
 		RowTimeout:    5 * time.Second,
-		Game:          game.DefaultConfig(),
+		Game:          oneHitGame(),
 		TickRate:      60,
 		SnapshotEvery: 3,
 		TestShell:     ts,
@@ -344,7 +344,7 @@ func TestLeaveOfP2KeepsHost(t *testing.T) {
 // infinite dt or a division by zero on the first tick.
 func TestNewRejectsBadConfig(t *testing.T) {
 	good := func() Config {
-		return Config{Game: game.DefaultConfig(), TickRate: 60, SnapshotEvery: 3,
+		return Config{Game: oneHitGame(), TickRate: 60, SnapshotEvery: 3,
 			NewRunID: func() string { return "run" }}
 	}
 	tests := []struct {
@@ -381,4 +381,12 @@ func TestNewRejectsBadConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// oneHitGame is the default game with one heart, so the room tests' single
+// shot still ends a round. Hearts are tested in server/game.
+func oneHitGame() game.Config {
+	c := game.DefaultConfig()
+	c.Hearts = 1
+	return c
 }

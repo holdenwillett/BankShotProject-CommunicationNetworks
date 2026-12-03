@@ -35,12 +35,14 @@ type Obstacle struct {
 	Length   float64 `json:"length"`
 	Width    float64 `json:"width"`
 	Rotation float64 `json:"rotation"`
+	Kind     string  `json:"kind,omitempty"` // what the client draws: pencil, book, dice, ...
 }
 
-// Shape is the size of a random prop before any turn.
+// Shape is the size of a random prop before any turn, and what it looks like.
 type Shape struct {
 	Length float64 `json:"length"`
 	Width  float64 `json:"width"`
+	Kind   string  `json:"kind,omitempty"`
 }
 
 // Random adds Count props at new random positions every round (Holden,
@@ -61,13 +63,18 @@ type Map struct {
 	Spawns    []Spawn    `json:"spawns"`
 	Obstacles []Obstacle `json:"obstacles"`
 	Random    *Random    `json:"random,omitempty"`
+	// PowerUps is how many pickups Place scatters each round (Holden, Dec 2: 2).
+	PowerUps int `json:"powerUps,omitempty"`
+	// Pickups is one round's power-ups, filled in by Place.
+	Pickups []game.Pickup `json:"-"`
 }
 
 // Layout is the map's geometry for the simulation.
 func (m Map) Layout() game.Layout {
 	l := game.Layout{
-		Spawns: make([]game.Spawn, 0, len(m.Spawns)),
-		Boxes:  make([]game.Box, 0, len(m.Obstacles)),
+		Spawns:  make([]game.Spawn, 0, len(m.Spawns)),
+		Boxes:   make([]game.Box, 0, len(m.Obstacles)),
+		Pickups: slices.Clone(m.Pickups),
 	}
 	for _, s := range m.Spawns {
 		l.Spawns = append(l.Spawns, game.Spawn{ID: s.ID, X: s.X, Y: s.Y, Heading: s.Heading})
@@ -210,19 +217,32 @@ func Validate(m Map, cfg game.Config) error {
 				bad("random shape %d: size %v x %v", i, s.Length, s.Width)
 			}
 		}
-		// Prove the random props always fit, so a round can never fail to
-		// start: lay out feasibilityRounds rounds with fixed seeds.
-		if len(errs) == 0 && r.Count > 0 {
-			for seed := uint64(0); seed < feasibilityRounds; seed++ {
-				if _, err := m.Place(rand.New(rand.NewPCG(seed, feasibilitySeed)), cfg); err != nil {
-					bad("random props: %v", err)
-					break
-				}
+	}
+	if m.PowerUps < 0 || m.PowerUps > maxPowerUps {
+		bad("powerUps %d is not between 0 and %d", m.PowerUps, maxPowerUps)
+	}
+	// Prove the random props and pickups always fit, so a round can never
+	// fail to start: lay out feasibilityRounds rounds with fixed seeds.
+	if len(errs) == 0 && ((m.Random != nil && m.Random.Count > 0) || m.PowerUps > 0) {
+		for seed := uint64(0); seed < feasibilityRounds; seed++ {
+			if _, err := m.Place(rand.New(rand.NewPCG(seed, feasibilitySeed)), cfg); err != nil {
+				bad("random props: %v", err)
+				break
 			}
 		}
 	}
 	return errors.Join(errs...)
 }
+
+// Pickup placement rules: reachable (a tank fits around it), not on a spawn,
+// and spread out.
+const (
+	maxPowerUps       = 4
+	pickupWallGap     = 10.0  // extra room beyond a tank radius from walls and props
+	pickupSpawnClear  = 100.0 // from either spawn
+	pickupApart       = 120.0 // between pickups
+	pickupTriesPerOne = 300
+)
 
 // How Validate proves a map's random props always fit.
 const (
@@ -248,17 +268,77 @@ const (
 func (m Map) Place(rng *rand.Rand, cfg game.Config) (Map, error) {
 	out := m
 	out.Random = nil
+	out.Pickups = nil
 	out.Obstacles = slices.Clone(m.Obstacles)
 	if out.Obstacles == nil {
 		out.Obstacles = []Obstacle{}
 	}
-	if m.Random == nil || m.Random.Count == 0 {
-		return out, nil
+	if m.Random != nil && m.Random.Count > 0 {
+		props, err := m.placeProps(rng, cfg, out.Obstacles)
+		if err != nil {
+			return Map{}, err
+		}
+		out.Obstacles = props
 	}
+	if m.PowerUps > 0 {
+		pickups, err := placePickups(rng, cfg, m.PowerUps, out.Obstacles, m.Spawns)
+		if err != nil {
+			return Map{}, err
+		}
+		out.Pickups = pickups
+	}
+	return out, nil
+}
+
+// placePickups scatters n power-ups of random kinds where a tank can reach
+// them, away from the spawns and from each other.
+func placePickups(rng *rand.Rand, cfg game.Config, n int, props []Obstacle, spawns []Spawn) ([]game.Pickup, error) {
+	R := cfg.TankRadius
+	edge := R + pickupWallGap
+	var out []game.Pickup
+	for i := 0; i < n; i++ {
+		placed := false
+		for try := 0; try < pickupTriesPerOne && !placed; try++ {
+			x, okX := randomCenter(rng, 0, cfg.Width, edge)
+			y, okY := randomCenter(rng, 0, cfg.Height, edge)
+			if !okX || !okY {
+				return nil, fmt.Errorf("no room for pickups in the arena")
+			}
+			at := rect{x, x, y, y}
+			ok := true
+			for _, o := range props {
+				if gap(o.rect(), at) < edge {
+					ok = false
+				}
+			}
+			for _, s := range spawns {
+				if math.Hypot(s.X-x, s.Y-y) < pickupSpawnClear {
+					ok = false
+				}
+			}
+			for _, p := range out {
+				if math.Hypot(p.X-x, p.Y-y) < pickupApart {
+					ok = false
+				}
+			}
+			if ok {
+				out = append(out, game.Pickup{Kind: game.Powers[rng.IntN(len(game.Powers))], X: x, Y: y})
+				placed = true
+			}
+		}
+		if !placed {
+			return nil, fmt.Errorf("could not place %d pickups", n)
+		}
+	}
+	return out, nil
+}
+
+// placeProps adds Random.Count props to fixed under Validate's rules.
+func (m Map) placeProps(rng *rand.Rand, cfg game.Config, fixed []Obstacle) ([]Obstacle, error) {
 	R := cfg.TankRadius
 	pass := 2*R + passMargin
 	for attempt := 0; attempt < layoutTries; attempt++ {
-		props := slices.Clone(out.Obstacles)
+		props := slices.Clone(fixed)
 		for i := 0; i < m.Random.Count && props != nil; i++ {
 			placed := false
 			for try := 0; try < propTries && !placed; try++ {
@@ -270,9 +350,9 @@ func (m Map) Place(rng *rand.Rand, cfg game.Config) (Map, error) {
 				x, okX := randomCenter(rng, length, cfg.Width, pass)
 				y, okY := randomCenter(rng, width, cfg.Height, pass)
 				if !okX || !okY {
-					return Map{}, fmt.Errorf("a %v x %v prop does not fit in the arena", length, width)
+					return nil, fmt.Errorf("a %v x %v prop does not fit in the arena", length, width)
 				}
-				o := Obstacle{X: x, Y: y, Length: length, Width: width}
+				o := Obstacle{X: x, Y: y, Length: length, Width: width, Kind: s.Kind}
 				if fits(o, props, m.Spawns, R, pass) {
 					props = append(props, o)
 					placed = true
@@ -283,11 +363,10 @@ func (m Map) Place(rng *rand.Rand, cfg game.Config) (Map, error) {
 			}
 		}
 		if props != nil {
-			out.Obstacles = props
-			return out, nil
+			return props, nil
 		}
 	}
-	return Map{}, fmt.Errorf("could not place %d props in %d tries", m.Random.Count, layoutTries)
+	return nil, fmt.Errorf("could not place %d props in %d tries", m.Random.Count, layoutTries)
 }
 
 // randomCenter picks a whole-unit center so a prop of this size keeps at

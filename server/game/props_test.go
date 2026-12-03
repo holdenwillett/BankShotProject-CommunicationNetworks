@@ -11,7 +11,7 @@ import (
 var centerBlock = Box{X: 480, Y: 270, Length: 120, Width: 120}
 
 func propWorld(boxes ...Box) *World {
-	return NewWorld(DefaultConfig(), Layout{Boxes: boxes})
+	return NewWorld(oneHit(), Layout{Boxes: boxes})
 }
 
 func TestNewWorldUsesLayoutSpawns(t *testing.T) {

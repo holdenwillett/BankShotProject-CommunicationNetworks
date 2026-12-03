@@ -18,8 +18,13 @@
     },
     {
       action: 'fire',
-      text: 'fire',
+      text: 'fire (3 shots, then reload)',
       keys: [{ code: 'Space', label: 'Space' }],
+    },
+    {
+      action: 'use',
+      text: 'use power-up',
+      keys: [{ code: 'KeyE', label: 'E' }],
     },
   ];
 
@@ -53,7 +58,7 @@
     return ['BUTTON', 'SELECT', 'INPUT', 'TEXTAREA', 'A'].includes(el.tagName);
   }
 
-  // opts: { onAxes(drive, turn), onFire() }
+  // opts: { onAxes(drive, turn), onFire(), onUse() }
   function createInput(opts) {
     const held = new Set();
     // A Space press that started on a button (e.g. activating Play) must
@@ -88,6 +93,10 @@
         if (!e.repeat && !spaceFromUI) opts.onFire();
         return;
       }
+      if (b.action === 'use') {
+        if (!e.repeat && opts.onUse) opts.onUse();
+        return;
+      }
       if (!held.has(e.code)) {
         held.add(e.code);
         emit();
@@ -101,6 +110,7 @@
         spaceFromUI = false;
         return;
       }
+      if (b.action === 'use') return;
       if (held.delete(e.code)) emit();
     });
 

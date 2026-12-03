@@ -134,7 +134,8 @@ bounce row that appears in two files counts once. `-run` limits the tables to on
 | `-addr` | `:8080` | listen address |
 | `-logdir` | `logs` | where `<runId>.csv` timing logs go |
 | `-public` | (built in) | serve the browser client from a folder, e.g. `-public ./public` while editing it |
-| `-map` | `open-table` | the map until the host changes it: a map ID from `public/maps.json`, or `random` for a new random map each round |
+| `-map` | `random` | the map until the host changes it: a map ID from `public/maps.json` (`desk`, `kitchen-floor`, `toy-box`), or `random` for a new random map each round |
+| `-evidence` | `false` | evidence runs: every map plays with no props and no power-ups, so the 0/100/200 ms rounds share one identical layout |
 | `-debug` | `false` | also write `logs/delivery-<start>.csv`: enqueue, release and write time of every message sent, to check the P2 hold |
 | `-test-shell` | `false` | place one demo shell (owned by P1) at round start so a bounce happens without firing; it can hit a tank |
 

@@ -56,6 +56,9 @@ type Config struct {
 	// FirstTo is the first nextFirstTo, one of AllowedFirstTo; 0 means
 	// DefaultFirstTo.
 	FirstTo int
+	// Evidence plays every map with no props and no power-ups, so the
+	// 0/100/200 ms evidence rounds share one identical layout (Process Log A15).
+	Evidence bool
 }
 
 // Seat IDs. Index 0 of Room.seats is always P1, the host.
@@ -351,6 +354,10 @@ func (r *Room) Handle(c Client, data []byte, at time.Duration) {
 		if r.inCurrentRound(in) {
 			r.world.SetInput(id, in.Drive, in.Turn)
 		}
+	case proto.TypeUse:
+		if r.inCurrentRound(in) {
+			r.world.Use(id)
+		}
 	case proto.TypeRestart:
 		r.restart(i, in)
 	case proto.TypeSetDelay:
@@ -418,12 +425,19 @@ func (r *Room) Tick() {
 		r.broadcast(proto.Bounce{Type: proto.TypeBounce, Common: r.common(), BounceID: r.bounceID,
 			ShellID: b.ShellID, X: proto.R2(b.X), Y: proto.R2(b.Y), VX: proto.R2(b.VX), VY: proto.R2(b.VY)})
 	}
+	// Effects (pickups, explosions, cages...) go out from the tick they happen,
+	// like bounces, but they are not logged or confirmed.
+	for _, e := range ev.Effects {
+		r.broadcast(proto.FX{Type: proto.TypeFX, Common: r.common(), Kind: e.Kind,
+			X: proto.R2(e.X), Y: proto.R2(e.Y), R: proto.R2(e.R), Owner: e.Owner, Target: e.Target, Power: e.Power, Hearts: e.Hearts})
+	}
 	if ev.Result != nil {
 		r.endRound(*ev.Result)
 		return
 	}
 	if r.tick%int64(r.cfg.SnapshotEvery) == 0 {
-		r.broadcast(proto.State{Type: proto.TypeState, Common: r.common(), Tanks: r.tanks(), Shells: r.shells()})
+		r.broadcast(proto.State{Type: proto.TypeState, Common: r.common(), Tanks: r.tanks(), Shells: r.shells(),
+			Pickups: r.pickups(), Walls: r.walls()})
 	}
 }
 
@@ -433,7 +447,7 @@ func (r *Room) endRound(res game.Result) {
 	r.scoreRound(res.Winner)
 	r.broadcast(proto.End{Type: proto.TypeEnd, Common: r.common(),
 		Winner: proto.Opt(res.Winner), Shooter: proto.Opt(res.Shooter), Eliminated: proto.Opt(res.Eliminated),
-		Match: r.match, Tanks: r.tanks(), Shells: r.shells()})
+		Cause: proto.Opt(res.Cause), Match: r.match, Tanks: r.tanks(), Shells: r.shells()})
 	if res.Winner == "" {
 		r.cfg.Logf("run %s: round %d ended in a draw", r.runID, r.roundID)
 		return
@@ -483,26 +497,33 @@ func (r *Room) startRound() {
 		// Layout and mapInfo both use the placed map, so the simulation and
 		// both browsers share one layout. The pool proved at load that the
 		// props always fit; if that ever fails, play the fixed props only.
+		if r.cfg.Evidence {
+			// Evidence runs: the map's surface and spawns only.
+			def.Obstacles, def.Random, def.PowerUps = nil, nil, 0
+		}
 		m, err := def.Place(r.cfg.Rand, r.cfg.Game)
 		if err != nil {
 			r.cfg.Logf("run %s: map %q: %v; playing its fixed props only", r.runID, def.ID, err)
 			m = def
-			m.Random = nil
+			m.Random, m.PowerUps = nil, 0
 		}
 		layout, info = m.Layout(), mapInfo(m)
 		r.activeMap, r.lastMapID = m.ID, m.ID
 	}
 	r.world = game.NewWorld(r.cfg.Game, layout)
+	r.world.Rand = r.cfg.Rand
 	if ts := r.cfg.TestShell; ts != nil {
 		r.world.AddShell(seatIDs[0], ts.X, ts.Y, ts.VX, ts.VY)
 	}
 	g := r.cfg.Game
 	r.broadcast(proto.Start{Type: proto.TypeStart, Common: r.common(),
-		Arena:  proto.Arena{Width: g.Width, Height: g.Height, TankRadius: g.TankRadius, ShellRadius: g.ShellRadius},
-		Map:    info,
-		Match:  r.match,
-		Tanks:  r.tanks(),
-		Shells: r.shells()})
+		Arena:   proto.Arena{Width: g.Width, Height: g.Height, TankRadius: g.TankRadius, ShellRadius: g.ShellRadius},
+		Map:     info,
+		Match:   r.match,
+		Tanks:   r.tanks(),
+		Shells:  r.shells(),
+		Pickups: r.pickups(),
+		Walls:   r.walls()})
 	r.cfg.Logf("run %s: round %d started, P2 delay %d ms, map %q", r.runID, r.roundID, r.activeDelay, r.activeMap)
 }
 
@@ -522,7 +543,8 @@ func (r *Room) chooseMap() (maps.Map, bool) {
 func mapInfo(m maps.Map) *proto.MapInfo {
 	obs := make([]proto.Obstacle, 0, len(m.Obstacles))
 	for _, o := range m.Obstacles {
-		obs = append(obs, proto.Obstacle{X: o.X, Y: o.Y, Length: o.Length, Width: o.Width, Rotation: o.Rotation})
+		obs = append(obs, proto.Obstacle{X: o.X, Y: o.Y, Length: o.Length, Width: o.Width, Rotation: o.Rotation,
+			Kind: o.Kind})
 	}
 	return &proto.MapInfo{ID: m.ID, Name: m.Name, Surface: m.Surface, Obstacles: obs}
 }
@@ -549,8 +571,10 @@ func (r *Room) broadcast(msg any) {
 func (r *Room) tanks() []proto.Tank {
 	out := make([]proto.Tank, 0, len(r.world.Tanks))
 	for _, t := range r.world.Tanks {
+		ammo, reload, boost := r.world.Status(t)
 		out = append(out, proto.Tank{ID: t.ID, X: proto.R2(t.X), Y: proto.R2(t.Y),
-			Heading: proto.R3(t.Heading), Alive: t.Alive})
+			Heading: proto.R3(t.Heading), Alive: t.Alive,
+			Ammo: ammo, Reload: proto.R2(reload), Power: t.Power, Hearts: t.Hearts, Boost: proto.R2(boost)})
 	}
 	return out
 }
@@ -559,7 +583,25 @@ func (r *Room) shells() []proto.Shell {
 	out := make([]proto.Shell, 0, len(r.world.Shells))
 	for _, s := range r.world.Shells {
 		out = append(out, proto.Shell{ID: s.ID, X: proto.R2(s.X), Y: proto.R2(s.Y),
-			VX: proto.R2(s.VX), VY: proto.R2(s.VY), Owner: s.Owner})
+			VX: proto.R2(s.VX), VY: proto.R2(s.VY), Owner: s.Owner, Missile: s.Missile})
+	}
+	return out
+}
+
+// pickups and walls are never nil, so they are sent as [] when empty.
+func (r *Room) pickups() []proto.Pickup {
+	out := make([]proto.Pickup, 0, len(r.world.Pickups))
+	for _, p := range r.world.Pickups {
+		out = append(out, proto.Pickup{ID: p.ID, Kind: p.Kind, X: proto.R2(p.X), Y: proto.R2(p.Y)})
+	}
+	return out
+}
+
+func (r *Room) walls() []proto.Wall {
+	ws := r.world.Walls()
+	out := make([]proto.Wall, 0, len(ws))
+	for _, b := range ws {
+		out = append(out, proto.Wall{X: proto.R2(b.X), Y: proto.R2(b.Y), Length: b.Length, Width: b.Width})
 	}
 	return out
 }
