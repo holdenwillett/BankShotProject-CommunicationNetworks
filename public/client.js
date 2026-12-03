@@ -40,7 +40,8 @@
     runId: null,
     room: 'waiting', // waiting | playing | finished (server's room status)
     nextDelay: 0, // server-echoed delay for the next round
-    nextMap: null, // server-echoed map ID or 'random' for the next round; null: no map pool
+    nextMap: null, // server-echoed map ID or 'random' for the next match; null: no map pool
+    nextFirstTo: 3, // server-echoed match length for the next match (first to N round wins)
     notice: '', // latest server message (refused delay, opponent left, ...)
     titleMsg: '',
     screen: null, // title | waiting | playing | result
@@ -54,6 +55,7 @@
     lastSeq: -1,
     lastTick: -1,
     result: null, // { winner, shooter, eliminated }
+    match: null, // { firstTo, score: { P1, P2 }, winner } from the latest start/end
     restartSent: false,
 
     // Bounce cues. key = runId|roundId|bounceId
@@ -168,6 +170,7 @@
     st.roundId = null;
     st.activeDelay = null;
     st.map = null;
+    st.match = null;
     st.tanks = [];
     st.shells = [];
     st.lastSeq = -1;
@@ -206,6 +209,7 @@
         if (msg.room) st.room = msg.room;
         if (ALLOWED_DELAYS.includes(msg.nextDelay)) st.nextDelay = msg.nextDelay;
         st.nextMap = typeof msg.nextMap === 'string' ? msg.nextMap : null;
+        if (typeof msg.nextFirstTo === 'number') st.nextFirstTo = msg.nextFirstTo;
         st.notice = '';
         break;
 
@@ -218,6 +222,7 @@
             // Opponent left: the round is cancelled. Drop its scene and cues
             // so nothing stale carries into the next pairing.
             st.result = null;
+            st.match = null; // the pairing ended, and its match with it
             st.tanks = [];
             st.shells = [];
             st.cues.clear();
@@ -228,6 +233,7 @@
         }
         if (ALLOWED_DELAYS.includes(msg.nextDelay)) st.nextDelay = msg.nextDelay;
         if (typeof msg.nextMap === 'string') st.nextMap = msg.nextMap;
+        if (typeof msg.nextFirstTo === 'number') st.nextFirstTo = msg.nextFirstTo;
         st.restartSent = false;
         st.notice = msg.message || '';
         break;
@@ -257,6 +263,7 @@
           layoutDirty = true;
         }
         st.map = msg.map || null;
+        st.match = msg.match || null;
         st.tanks = msg.tanks || [];
         st.shells = msg.shells || [];
         st.result = null;
@@ -317,6 +324,7 @@
         }
         checkSeq(msg);
         st.result = { winner: msg.winner, shooter: msg.shooter, eliminated: msg.eliminated };
+        if (msg.match) st.match = msg.match;
         if (msg.tanks) st.tanks = msg.tanks;
         if (msg.shells) st.shells = msg.shells;
         st.room = 'finished';
@@ -414,13 +422,24 @@
         name: you ? R.NAMES[you] : 'Not joined',
         nameColor: you ? R.PAINT[you].body : null,
         status: statusText(),
-        right1: st.roundId === null ? 'Round —' : 'Round ' + st.roundId,
+        right1: (st.roundId === null ? 'Round —' : 'Round ' + st.roundId) + scoreText(),
         right2: typeof st.activeDelay === 'number'
           ? 'P2 delay ' + st.activeDelay + ' ms'
           : 'P2 delay — (next ' + st.nextDelay + ' ms)',
       },
       fixture: !!FIXTURE,
     };
+  }
+
+  // ' · 1–0 of 3' while a match is on (P1 first, like the seats).
+  function scoreText() {
+    const m = st.match;
+    return m ? ' · ' + m.score.P1 + '–' + m.score.P2 + ' of ' + m.firstTo : '';
+  }
+
+  // True between matches: before the first one and once one is decided.
+  function matchOver() {
+    return !st.match || !!st.match.winner;
   }
 
   function statusText() {
@@ -469,15 +488,29 @@
   }
 
   function resultText() {
+    const t = roundResultText();
+    const m = st.match;
+    if (!m) return Object.assign(t, { score: '' });
+    t.score = 'Score: Blue P1 ' + m.score.P1 + ' – ' + m.score.P2 + ' Orange P2 · first to ' + m.firstTo;
+    if (m.winner) {
+      // The round that decided the match: lead with the match.
+      t.title = R.NAMES[m.winner] + ' wins the match';
+      t.color = R.PAINT[m.winner].body;
+      t.you = st.playerId ? (m.winner === st.playerId ? 'You win the match.' : 'You lost the match.') : '';
+    }
+    return t;
+  }
+
+  function roundResultText() {
     const r = st.result;
     if (!r.winner) {
-      return { title: 'Draw', color: null, cause: 'Both tanks were hit at the same moment.', you: '' };
+      return { title: 'Draw', color: null, cause: 'Both tanks were hit at the same moment. Nobody scores.', you: '' };
     }
     let cause = '';
     if (r.eliminated && r.eliminated === r.shooter) cause = r.eliminated + ' was hit by their own ricochet.';
     else if (r.eliminated && r.shooter) cause = r.eliminated + ' was hit by ' + r.shooter + "'s shell.";
-    const you = st.playerId ? (r.winner === st.playerId ? 'You win.' : 'You were knocked out.') : '';
-    return { title: R.NAMES[r.winner] + ' wins', color: R.PAINT[r.winner].body, cause, you };
+    const you = st.playerId ? (r.winner === st.playerId ? 'You win the round.' : 'You were knocked out.') : '';
+    return { title: R.NAMES[r.winner] + ' wins the round', color: R.PAINT[r.winner].body, cause, you };
   }
 
   function updateScreens() {
@@ -518,17 +551,22 @@
       h.style.color = t.color || '';
       $('result-cause').textContent = t.cause;
       $('result-you').textContent = t.you;
+      $('result-score').textContent = t.score;
       $('result-host').hidden = !st.isHost;
       $('result-guest').hidden = st.isHost;
       const rb = $('restart-btn');
       rb.disabled = st.restartSent;
-      rb.textContent = st.restartSent ? 'Restarting…' : 'Restart at ' + st.nextDelay + ' ms';
+      // Mid-match the delay is locked, so Next round needs no delay.
+      rb.textContent = st.restartSent ? 'Starting…'
+        : matchOver() ? 'New match at ' + st.nextDelay + ' ms' : 'Next round';
       $('result-msg').textContent = st.notice;
     }
 
-    // The single delay and map selectors live wherever the host needs them.
+    // The delay, map and match-length selectors live wherever the host needs
+    // them. They are locked for a whole match, so on the scorecard they only
+    // show once the match is decided.
     const slot = screen === 'result' ? $('result-delay-slot') : $('wait-delay-slot');
-    const hostMenu = st.isHost && (screen === 'waiting' || screen === 'result');
+    const hostMenu = st.isHost && (screen === 'waiting' || (screen === 'result' && matchOver()));
     const field = $('delay-field');
     if (field.parentElement !== slot) slot.append(field);
     field.hidden = !hostMenu;
@@ -543,6 +581,13 @@
     const mapSel = $('map-select');
     if (st.nextMap !== null && document.activeElement !== mapSel) mapSel.value = st.nextMap;
     mapSel.disabled = st.room === 'playing';
+
+    const ftField = $('firstto-field');
+    if (ftField.parentElement !== slot) slot.append(ftField);
+    ftField.hidden = !hostMenu;
+    const ftSel = $('firstto-select');
+    if (document.activeElement !== ftSel) ftSel.value = String(st.nextFirstTo);
+    ftSel.disabled = st.room === 'playing';
 
     if (screen !== prev) moveFocus(screen);
   }
@@ -570,6 +615,11 @@
   // refusal's unchanged nextMap) is what the selector shows next.
   $('map-select').addEventListener('change', (e) => {
     send({ type: 'setMap', mapId: e.target.value });
+    e.target.blur();
+  });
+
+  $('firstto-select').addEventListener('change', (e) => {
+    send({ type: 'setFirstTo', firstTo: Number(e.target.value) });
     e.target.blur();
   });
 

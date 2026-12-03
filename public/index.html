@@ -37,6 +37,7 @@
         <div class="card paper scorecard">
           <h2 id="result-title"></h2>
           <p id="result-cause"></p>
+          <p id="result-score" class="sub"></p>
           <p id="result-you" class="sub"></p>
           <div id="result-host" class="result-actions">
             <div id="result-delay-slot"></div>
@@ -48,7 +49,7 @@
       </section>
 
       <!-- Moved by client.js into the waiting screen or the host's scorecard. -->
-      <label id="delay-field" class="delay-field">Next round's P2 delay
+      <label id="delay-field" class="delay-field">Next match's P2 delay
         <select id="delay-select">
           <option value="0">0 ms</option>
           <option value="100">100 ms</option>
@@ -57,12 +58,21 @@
       </label>
       <!-- Option values are setMap mapIds: public/maps.json order, then random
            (checked by TestMapSelectMatchesPool in maps_test.go). -->
-      <label id="map-field" class="delay-field" hidden>Next round's map
+      <label id="map-field" class="delay-field" hidden>Next match's map
         <select id="map-select">
           <option value="open-table">Open table</option>
           <option value="scattered-blocks">Scattered blocks</option>
           <option value="scattered-bars">Scattered bars</option>
           <option value="random">Random</option>
+        </select>
+      </label>
+      <!-- Option values are setFirstTo values: room.AllowedFirstTo
+           (checked by TestFirstToSelectMatchesServer in maps_test.go). -->
+      <label id="firstto-field" class="delay-field" hidden>Match: first to
+        <select id="firstto-select">
+          <option value="1">1 win</option>
+          <option value="3">3 wins</option>
+          <option value="5">5 wins</option>
         </select>
       </label>
     </div>

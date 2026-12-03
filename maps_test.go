@@ -11,12 +11,14 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"bankshot/server/game"
 	"bankshot/server/maps"
 	"bankshot/server/proto"
+	"bankshot/server/room"
 )
 
 func TestMapPool(t *testing.T) {
@@ -88,5 +90,33 @@ func TestMapSelectMatchesPool(t *testing.T) {
 	want = append(want, option{proto.MapRandom, "Random"})
 	if !slices.Equal(got, want) {
 		t.Errorf("map-select options\n got %v\nwant %v (maps.json order, then random)", got, want)
+	}
+}
+
+// The host's "First to" selector sends its option values as setFirstTo, so
+// they must be exactly room.AllowedFirstTo, in order.
+func TestFirstToSelectMatchesServer(t *testing.T) {
+	static, err := staticFS("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := fs.ReadFile(static, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := regexp.MustCompile(`(?s)<select id="firstto-select">(.*?)</select>`).FindSubmatch(page)
+	if sel == nil {
+		t.Fatal(`index.html has no <select id="firstto-select"> for the host`)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`<option value="([^"]*)"`).FindAllSubmatch(sel[1], -1) {
+		got = append(got, string(m[1]))
+	}
+	var want []string
+	for _, n := range room.AllowedFirstTo {
+		want = append(want, strconv.Itoa(n))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("firstto-select options = %v, want %v (room.AllowedFirstTo)", got, want)
 	}
 }

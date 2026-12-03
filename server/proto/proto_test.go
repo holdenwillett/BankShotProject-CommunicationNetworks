@@ -15,47 +15,55 @@ func TestOutboundJSONMatchesClient(t *testing.T) {
 		msg  any
 		want string
 	}{
-		{"welcome", Welcome{Type: TypeWelcome, PlayerID: "P1", Host: true, RunID: "run-a", Room: RoomWaiting, NextDelay: 0},
-			`{"type":"welcome","playerId":"P1","host":true,"runId":"run-a","room":"waiting","nextDelay":0}`},
-		{"lobby with message", Lobby{Type: TypeLobby, Room: RoomWaiting, NextDelay: 200, PlayerID: "P1", Host: true, RunID: "run-b", Message: "Opponent left."},
-			`{"type":"lobby","room":"waiting","nextDelay":200,"playerId":"P1","host":true,"runId":"run-b","message":"Opponent left."}`},
-		{"lobby guest without message", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P2", Host: false, RunID: "run-a"},
-			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P2","host":false,"runId":"run-a"}`},
-		{"welcome with a map choice", Welcome{Type: TypeWelcome, PlayerID: "P2", RunID: "run-a", Room: RoomWaiting, NextDelay: 100, NextMap: "open-table"},
-			`{"type":"welcome","playerId":"P2","host":false,"runId":"run-a","room":"waiting","nextDelay":100,"nextMap":"open-table"}`},
-		{"lobby with a map choice", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P1", Host: true, RunID: "run-a", NextMap: MapRandom},
-			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P1","host":true,"runId":"run-a","nextMap":"random"}`},
+		{"welcome", Welcome{Type: TypeWelcome, PlayerID: "P1", Host: true, RunID: "run-a", Room: RoomWaiting, NextDelay: 0, NextFirstTo: 3},
+			`{"type":"welcome","playerId":"P1","host":true,"runId":"run-a","room":"waiting","nextDelay":0,"nextFirstTo":3}`},
+		{"lobby with message", Lobby{Type: TypeLobby, Room: RoomWaiting, NextDelay: 200, PlayerID: "P1", Host: true, RunID: "run-b", NextFirstTo: 5, Message: "Opponent left."},
+			`{"type":"lobby","room":"waiting","nextDelay":200,"playerId":"P1","host":true,"runId":"run-b","nextFirstTo":5,"message":"Opponent left."}`},
+		{"lobby guest without message", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P2", Host: false, RunID: "run-a", NextFirstTo: 1},
+			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P2","host":false,"runId":"run-a","nextFirstTo":1}`},
+		{"welcome with a map choice", Welcome{Type: TypeWelcome, PlayerID: "P2", RunID: "run-a", Room: RoomWaiting, NextDelay: 100, NextMap: "open-table", NextFirstTo: 3},
+			`{"type":"welcome","playerId":"P2","host":false,"runId":"run-a","room":"waiting","nextDelay":100,"nextMap":"open-table","nextFirstTo":3}`},
+		{"lobby with a map choice", Lobby{Type: TypeLobby, Room: RoomFinished, NextDelay: 0, PlayerID: "P1", Host: true, RunID: "run-a", NextMap: MapRandom, NextFirstTo: 3},
+			`{"type":"lobby","room":"finished","nextDelay":0,"playerId":"P1","host":true,"runId":"run-a","nextMap":"random","nextFirstTo":3}`},
 		{"start with a map", Start{Type: TypeStart, Common: common,
 			Arena: Arena{Width: 960, Height: 540, TankRadius: 18, ShellRadius: 5},
 			Map: &MapInfo{ID: "twin-bars", Name: "Twin bars", Surface: "wood",
 				Obstacles: []Obstacle{{X: 480, Y: 150, Length: 220, Width: 26, Rotation: 0}}},
+			Match: Match{FirstTo: 3, Score: Score{P1: 1, P2: 0}},
 			Tanks: []Tank{}, Shells: []Shell{}},
 			`{"type":"start","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
 				`"arena":{"width":960,"height":540,"tankRadius":18,"shellRadius":5},` +
 				`"map":{"id":"twin-bars","name":"Twin bars","surface":"wood",` +
 				`"obstacles":[{"x":480,"y":150,"length":220,"width":26,"rotation":0}]},` +
+				`"match":{"firstTo":3,"score":{"P1":1,"P2":0},"winner":null},` +
 				`"tanks":[],"shells":[]}`},
 		{"full", Notice{Type: TypeFull, Message: "Room is full."},
 			`{"type":"full","message":"Room is full."}`},
 		{"start", Start{Type: TypeStart, Common: common,
 			Arena:  Arena{Width: 960, Height: 540, TankRadius: 18, ShellRadius: 5},
+			Match:  Match{FirstTo: 1},
 			Tanks:  []Tank{{ID: "P1", X: 160, Y: 270, Heading: 0, Alive: true}},
 			Shells: []Shell{}},
 			`{"type":"start","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
 				`"arena":{"width":960,"height":540,"tankRadius":18,"shellRadius":5},` +
+				`"match":{"firstTo":1,"score":{"P1":0,"P2":0},"winner":null},` +
 				`"tanks":[{"id":"P1","x":160,"y":270,"heading":0,"alive":true}],"shells":[]}`},
 		{"state", State{Type: TypeState, Common: common, Tanks: []Tank{},
 			Shells: []Shell{{ID: 3, X: 1.5, Y: 2.25, VX: -320, VY: 0, Owner: "P2"}}},
 			`{"type":"state","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,"tanks":[],` +
 				`"shells":[{"id":3,"x":1.5,"y":2.25,"vx":-320,"vy":0,"owner":"P2"}]}`},
 		{"end with a winner", End{Type: TypeEnd, Common: common, Winner: Opt("P2"), Shooter: Opt("P1"), Eliminated: Opt("P1"),
+			Match: Match{FirstTo: 3, Score: Score{P1: 1, P2: 3}, Winner: Opt("P2")},
 			Tanks: []Tank{{ID: "P1", X: 77, Y: 270, Heading: 3.142, Alive: false}}, Shells: []Shell{}},
 			`{"type":"end","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
 				`"winner":"P2","shooter":"P1","eliminated":"P1",` +
+				`"match":{"firstTo":3,"score":{"P1":1,"P2":3},"winner":"P2"},` +
 				`"tanks":[{"id":"P1","x":77,"y":270,"heading":3.142,"alive":false}],"shells":[]}`},
-		{"end in a draw sends nulls", End{Type: TypeEnd, Common: common, Tanks: []Tank{}, Shells: []Shell{}},
+		{"end in a draw sends nulls", End{Type: TypeEnd, Common: common, Match: Match{FirstTo: 3, Score: Score{P1: 2, P2: 2}},
+			Tanks: []Tank{}, Shells: []Shell{}},
 			`{"type":"end","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
-				`"winner":null,"shooter":null,"eliminated":null,"tanks":[],"shells":[]}`},
+				`"winner":null,"shooter":null,"eliminated":null,` +
+				`"match":{"firstTo":3,"score":{"P1":2,"P2":2},"winner":null},"tanks":[],"shells":[]}`},
 		{"bounce", Bounce{Type: TypeBounce, Common: common, BounceID: 7, ShellID: 3, X: 955, Y: 100.5, VX: -320, VY: 12},
 			`{"type":"bounce","runId":"run-a","roundId":2,"seq":9,"tick":42,"delayMs":100,` +
 				`"bounceId":7,"shellId":3,"x":955,"y":100.5,"vx":-320,"vy":12}`},
@@ -84,6 +92,7 @@ func TestInboundDecodesClientMessages(t *testing.T) {
 		{`{"type":"setDelay","delayMs":200}`, Inbound{Type: TypeSetDelay, DelayMs: 200}},
 		{`{"type":"restart","roundId":3,"delayMs":100}`, Inbound{Type: TypeRestart, RoundID: 3, DelayMs: 100}},
 		{`{"type":"setMap","mapId":"four-pillars"}`, Inbound{Type: TypeSetMap, MapID: "four-pillars"}},
+		{`{"type":"setFirstTo","firstTo":5}`, Inbound{Type: TypeSetFirstTo, FirstTo: 5}},
 		{`{"type":"bounceDrawn","runId":"run-a","roundId":3,"bounceId":12}`,
 			Inbound{Type: TypeBounceDrawn, RunID: "run-a", RoundID: 3, BounceID: 12}},
 	}

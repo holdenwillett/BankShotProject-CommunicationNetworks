@@ -22,14 +22,14 @@ All messages are JSON text frames on one WebSocket per browser, opened at
 
 | type | fields | client behavior |
 |---|---|---|
-| `welcome` | `playerId`, `host` (bool), `runId`, `room` (`waiting`/`playing`/`finished`), `nextDelay`, `nextMap` | Sets seat and host flag. A new `runId` clears all old round state, cues and confirmations. |
-| `lobby` | `room`, `nextDelay`, `nextMap`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay` or `setMap` and to announce host promotion. |
+| `welcome` | `playerId`, `host` (bool), `runId`, `room` (`waiting`/`playing`/`finished`), `nextDelay`, `nextMap`, `nextFirstTo` | Sets seat and host flag. A new `runId` clears all old round state, cues and confirmations. |
+| `lobby` | `room`, `nextDelay`, `nextMap`, `nextFirstTo`, optional `playerId`, `host`, `runId`, `message` | Updates lobby state. Also used to echo an accepted `setDelay`, `setMap` or `setFirstTo` and to announce host promotion. |
 | `full` | `message` | Shows the message; the client does not take a seat. The server then closes that connection normally. |
 | `error` | `message` | Shows the message. |
-| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `map` `{id,name,surface,obstacles}`, `tanks`, `shells` | Begins a round. Clears the winner and held-input state. Re-sends any keys still held. |
+| `start` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `arena` `{width,height,tankRadius,shellRadius}`, `map` `{id,name,surface,obstacles}`, `match` `{firstTo, score: {P1, P2}, winner: null}`, `tanks`, `shells` | Begins a round. `match.score` is the score before this round. Clears the winner and held-input state. Re-sends any keys still held. |
 | `state` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `tanks`, `shells` | Replaces tank and shell positions. No interpolation or prediction. |
 | `bounce` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `bounceId`, `shellId`, `x`, `y`, `vx`, `vy` | Queues a cue. `x,y` = **shell center at the moment of contact**. `vx,vy` = outgoing velocity. |
-| `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result. Undrawn cues are still drawn and confirmed. |
+| `end` | `runId`, `roundId`, `seq`, `tick`, `delayMs`, `winner` (`"P1"`/`"P2"`/`null` for a draw), `shooter`, `eliminated` (both `null` for a draw), `match` `{firstTo, score: {P1, P2}, winner}` (score after this round; `winner` is `"P1"`/`"P2"` once a player reaches `firstTo`, else `null`), `tanks` (both `alive: false` for a draw), optional `shells` | Freezes the scene and shows the result, and the match winner if this round decided it. Undrawn cues are still drawn and confirmed. |
 
 Tank: `{ id, x, y, heading, alive }`. Shell: `{ id, x, y, vx, vy, owner }`.
 
@@ -76,15 +76,31 @@ cancelled and the survivor becomes P1/host. It gets a `lobby` with a **new `runI
 replacement joins. `roundId`, `seq` and `bounceId` restart for the new run, and the client's reset on a
 new `runId` keeps old rounds from looking stale.
 
+## Matches
+
+Decided by Henry, Dec 2.
+
+- A match is **first to `firstTo` round wins**: 1, 3 or 5, chosen by the host. The server's default is 3.
+- A draw scores for nobody.
+- Between rounds, the host clicks **Next round** and the score carries over. When a player reaches
+  `firstTo`, `end.match.winner` names them and the host's button becomes **New match**.
+- **The P2 delay, map choice and match length are locked for the whole match.** The host changes
+  them only while waiting for an opponent or after a match is decided. One match therefore runs at
+  one delay. A `"random"` map choice still gives every round a new random map.
+- If a player leaves, the pairing (run) ends and its match with it. The next pairing starts a new
+  match.
+- The timing CSV is unchanged. Each row already has `round_id` and `delay_ms`.
+
 ## Browser → server
 
 | type | fields | when |
 |---|---|---|
 | `input` | `roundId`, `drive` (−1/0/1), `turn` (−1/0/1) | When the held W/S/A/D state changes, on focus loss (zeros), and right after `start` if keys are held. |
 | `fire` | `roundId` | Once per Space press (key repeat ignored). |
-| `setDelay` | `delayMs` (0/100/200) | Host changes the selector while waiting or finished. Accepted: both players get a `lobby` with the new `nextDelay`. Refused (guest, during play, value not offered): only the sender gets a `lobby` with the unchanged `nextDelay` and a `message`. |
-| `restart` | `roundId` (the finished round), `delayMs` | Host clicks Restart. The button disables itself until the next `start`/`lobby`. The new round uses `nextMap`. |
-| `setMap` | `mapId` (a map ID or `"random"`) | Host chooses the next round's map while waiting or finished. Accepted: both players get a `lobby` with the new `nextMap`. Refused (guest, during play, unknown map, no map pool): only the sender gets a `lobby` with the unchanged `nextMap` and a `message`. The host picks it from the "Next round's map" selector on the waiting screen and the scorecard (three maps and Random); the selector shows the echoed `nextMap`. |
+| `setDelay` | `delayMs` (0/100/200) | Host changes the selector between matches (see Matches). Accepted: both players get a `lobby` with the new `nextDelay`. Refused (guest, during a match, value not offered): only the sender gets a `lobby` with the unchanged `nextDelay` and a `message`. |
+| `restart` | `roundId` (the finished round), `delayMs` | Host clicks **Next round** (mid-match: the score carries over and `delayMs` is ignored, the match keeps its delay) or **New match** (after a match is decided: score resets, and `delayMs`, `nextMap` and `nextFirstTo` apply). The button disables itself until the next `start`/`lobby`. |
+| `setMap` | `mapId` (a map ID or `"random"`) | Host chooses the next match's map between matches. With `"random"`, every round of the match still gets a random map. Accepted: both players get a `lobby` with the new `nextMap`. Refused (guest, during a match, unknown map, no map pool): only the sender gets a `lobby` with the unchanged `nextMap` and a `message`. The host picks it from the "Next match's map" selector on the waiting screen and the match-over scorecard (three maps and Random); the selector shows the echoed `nextMap`. |
+| `setFirstTo` | `firstTo` (1/3/5) | Host chooses the next match's length (first to N round wins) between matches. Accepted: both players get a `lobby` with the new `nextFirstTo`. Refused (guest, during a match, value not offered): only the sender gets a `lobby` with the unchanged `nextFirstTo` and a `message`. |
 | `bounceDrawn` | `runId`, `roundId`, `bounceId` | Once per cue, right after the animation frame that first draws it returns from its canvas calls. |
 
 The client sends no timestamps. The server supplies the player identity from the socket and the
