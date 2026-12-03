@@ -429,7 +429,7 @@ func (r *Room) Tick() {
 	// like bounces, but they are not logged or confirmed.
 	for _, e := range ev.Effects {
 		r.broadcast(proto.FX{Type: proto.TypeFX, Common: r.common(), Kind: e.Kind,
-			X: proto.R2(e.X), Y: proto.R2(e.Y), R: proto.R2(e.R), Owner: e.Owner, Target: e.Target, Power: e.Power, Hearts: e.Hearts})
+			X: proto.R2(e.X), Y: proto.R2(e.Y), R: proto.R2(e.R), Owner: e.Owner, Target: e.Target, Power: e.Power, Hearts: e.Hearts, Dur: e.Dur, Points: roundPoints(e.Points)})
 	}
 	if ev.Result != nil {
 		r.endRound(*ev.Result)
@@ -437,7 +437,7 @@ func (r *Room) Tick() {
 	}
 	if r.tick%int64(r.cfg.SnapshotEvery) == 0 {
 		r.broadcast(proto.State{Type: proto.TypeState, Common: r.common(), Tanks: r.tanks(), Shells: r.shells(),
-			Pickups: r.pickups(), Walls: r.walls()})
+			Pickups: r.pickups(), Walls: r.walls(), Mines: r.mines()})
 	}
 }
 
@@ -523,7 +523,8 @@ func (r *Room) startRound() {
 		Tanks:   r.tanks(),
 		Shells:  r.shells(),
 		Pickups: r.pickups(),
-		Walls:   r.walls()})
+		Walls:   r.walls(),
+		Mines:   r.mines()})
 	r.cfg.Logf("run %s: round %d started, P2 delay %d ms, map %q", r.runID, r.roundID, r.activeDelay, r.activeMap)
 }
 
@@ -574,7 +575,7 @@ func (r *Room) tanks() []proto.Tank {
 		ammo, reload, boost := r.world.Status(t)
 		out = append(out, proto.Tank{ID: t.ID, X: proto.R2(t.X), Y: proto.R2(t.Y),
 			Heading: proto.R3(t.Heading), Alive: t.Alive,
-			Ammo: ammo, Reload: proto.R2(reload), Power: t.Power, Hearts: t.Hearts, Boost: proto.R2(boost)})
+			Ammo: ammo, Reload: proto.R2(reload), Power: t.Power, Hearts: t.Hearts, Boost: proto.R2(boost), Frozen: proto.R2(r.world.FrozenLeft(t))})
 	}
 	return out
 }
@@ -613,4 +614,24 @@ func mustJSON(v any) []byte {
 		panic(err)
 	}
 	return b
+}
+
+func (r *Room) mines() []proto.Mine {
+	var out []proto.Mine
+	for _, m := range r.world.Mines {
+		out = append(out, proto.Mine{ID: m.ID, Owner: m.Owner, X: proto.R2(m.X), Y: proto.R2(m.Y),
+			Armed: r.world.Time >= m.ArmAt})
+	}
+	return out
+}
+
+func roundPoints(pts [][2]float64) [][2]float64 {
+	if len(pts) == 0 {
+		return nil
+	}
+	out := make([][2]float64, len(pts))
+	for i, p := range pts {
+		out[i] = [2]float64{proto.R2(p[0]), proto.R2(p[1])}
+	}
+	return out
 }

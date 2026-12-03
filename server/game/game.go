@@ -48,9 +48,15 @@ type Config struct {
 	SpraySpread  float64 // radians from the barrel to each edge of the fan
 	MissileSpeed float64
 	BlastRadius  float64 // tank centers within this of an explosion are hit
-	CageTime     float64 // how long a wall power-up's cage stands
-	CageDelay    float64 // from caging to the turrets firing
-	TurretShots  int
+	CageDelay    float64 // wall power-up: turrets pop up for this long...
+	CageSpray    float64 // ...then spray for this long, then the caged tank blows up
+	NukeDelay    float64 // nuke: warning before the arena explodes
+	LaserBounces int     // laser: ricochets before the beam ends
+	LaserRange   float64 // laser: total beam length
+	FreezeTime   float64 // freeze ray: how long opponents are frozen
+	MineArm      float64 // mine: seconds before it can go off
+	MineTrigger  float64 // mine: an opponent this close sets it off
+	MineBlast    float64 // mine: tanks within this are hit
 }
 
 // DefaultConfig returns the proposed constants (UNVERIFIED, tune on both laptops).
@@ -70,24 +76,27 @@ func DefaultConfig() Config {
 		BoostFactor:  2, BoostTime: 6,
 		SprayShells: 5, SpraySpread: 20 * math.Pi / 180,
 		MissileSpeed: 260, BlastRadius: 70,
-		CageTime: 2.5, CageDelay: 0.4, TurretShots: 8,
+		CageDelay: 0.5, CageSpray: 2, NukeDelay: 2,
+		LaserBounces: 3, LaserRange: 2400, FreezeTime: 2.5,
+		MineArm: 0.5, MineTrigger: 30, MineBlast: 60,
 	}
 }
 
 // Tank is a player's tank. Heading is radians, 0 = +x, positive = clockwise on screen.
 type Tank struct {
-	ID         string
-	X, Y       float64
-	Heading    float64
-	Alive      bool
-	Power      string // held power-up kind, "" for none
-	Hearts     int    // hits left before the tank is out (Holden, Dec 2: 3; mega: 6)
-	lastFireAt float64
-	burst      int     // shots fired in the current burst
-	reloadAt   float64 // no firing before this time
-	boostUntil float64
-	drive      int // held input: -1 reverse, 0, 1 forward
-	turn       int // held input: -1 counter-clockwise, 0, 1 clockwise
+	ID          string
+	X, Y        float64
+	Heading     float64
+	Alive       bool
+	Power       string // held power-up kind, "" for none
+	Hearts      int    // hits left before the tank is out (Holden, Dec 2: 3; mega: 6)
+	lastFireAt  float64
+	burst       int     // shots fired in the current burst
+	reloadAt    float64 // no firing before this time
+	boostUntil  float64
+	frozenUntil float64
+	drive       int // held input: -1 reverse, 0, 1 forward
+	turn        int // held input: -1 counter-clockwise, 0, 1 clockwise
 }
 
 // Shell is a live projectile.
@@ -181,6 +190,9 @@ type World struct {
 
 	props        []Box // the map's props alone
 	cages        []*cage
+	nukes        []nuke
+	Mines        []Mine // dropped mines waiting for an opponent
+	nextMineID   int
 	pendingHits  []Hit    // from Use, resolved by the next Step
 	pendingFX    []Effect // from Use, reported by the next Step
 	nextShellID  int
@@ -245,7 +257,7 @@ func (w *World) Fire(id string) (*Shell, bool) {
 	t := w.Tank(id)
 	c := w.Cfg
 	if t == nil || !t.Alive || w.Over() || w.Time-t.lastFireAt < c.FireCooldown-timeEps ||
-		w.Time < t.reloadAt-timeEps {
+		w.Time < t.reloadAt-timeEps || w.frozen(t) {
 		return nil, false
 	}
 	if w.Time-t.lastFireAt >= c.ReloadTime-timeEps {
@@ -295,8 +307,10 @@ func (w *World) Step(dt float64) Events {
 	ev.Effects, w.pendingFX = append(ev.Effects, w.pendingFX...), nil
 	ev.Hits, w.pendingHits = append(ev.Hits, w.pendingHits...), nil
 	w.updateCages(&ev)
+	w.updateNukes(&ev)
 	w.moveTanks(dt)
 	w.collectPickups(&ev)
+	w.updateMines(&ev)
 
 	spent := make(map[*Shell]bool)
 	for _, s := range w.Shells {
@@ -319,7 +333,7 @@ func (w *World) Step(dt float64) Events {
 func (w *World) moveTanks(dt float64) {
 	c := w.Cfg
 	for _, t := range w.Tanks {
-		if !t.Alive {
+		if !t.Alive || w.frozen(t) {
 			continue
 		}
 		t.Heading += float64(t.turn) * c.TurnRate * dt
@@ -513,7 +527,7 @@ func (w *World) resolve(hits []Hit, ev *Events) *Result {
 		if _, done := eliminated[h.Victim]; done {
 			continue
 		}
-		if h.Kind == CauseGauntlet {
+		if lethal(h.Kind) {
 			t.Hearts = 0
 		} else {
 			t.Hearts--

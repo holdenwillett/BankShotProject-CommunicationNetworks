@@ -65,6 +65,7 @@
 
     // Power-ups (Holden, Dec 2).
     pickups: [], // on the field: { id, kind, x, y }
+    mines: [], // dropped mines: { id, owner, x, y, armed }
     walls: [], // wall power-up cage pieces: { x, y, length, width }
     fx: [], // one-off effects to animate: { kind, x, y, r, owner, target, power, recvAt }
     reloadEndsAt: 0, // performance.now() when this player's reload finishes
@@ -194,6 +195,7 @@
     st.sentInput = { drive: 0, turn: 0 };
     st.pickups = [];
     st.walls = [];
+    st.mines = [];
     st.fx = [];
     st.reloadEndsAt = 0;
   }
@@ -292,6 +294,7 @@
         st.shells = msg.shells || [];
         st.pickups = msg.pickups || [];
         st.walls = msg.walls || [];
+        st.mines = msg.mines || [];
         st.fx = [];
         trackReload();
         st.result = null;
@@ -321,6 +324,7 @@
         st.shells = msg.shells || [];
         if (msg.pickups) st.pickups = msg.pickups;
         if (msg.walls) st.walls = msg.walls;
+        st.mines = msg.mines || []; // omitted when there are none
         trackReload();
         if (typeof msg.delayMs === 'number') st.activeDelay = msg.delayMs;
         return; // snapshots don't change the screens; skip the DOM update
@@ -329,7 +333,7 @@
         if (!sameRun(msg) || msg.roundId !== st.roundId) return;
         checkSeq(msg);
         st.fx.push({ kind: msg.kind, x: msg.x, y: msg.y, r: msg.r, owner: msg.owner, target: msg.target,
-          power: msg.power, recvAt: performance.now() });
+          power: msg.power, hearts: msg.hearts, dur: msg.dur, points: msg.points, recvAt: performance.now() });
         return; // drawn by the next frames; no DOM work here
 
       case 'bounce': {
@@ -446,7 +450,7 @@
 
   const BURST_SHOTS = 3; // docs/PROTOCOL.md: 3 shots, then a 2 s reload
   const RELOAD_S = 2;
-  const FX_KEEP_MS = 1500;
+  const FX_KEEP_MS = 4000; // the cage show (2.5 s) and the nuke (2 s + blast) are the longest
 
   // This player's bottom-left HUD: burst/reload ring and held power-up.
   function selfHud(now) {
@@ -479,6 +483,7 @@
       shells: inRound ? st.shells : [],
       pickups: inRound ? st.pickups : [],
       walls: inRound ? st.walls : [],
+      mines: inRound ? st.mines : [],
       fx: inRound ? st.fx.map((f) => Object.assign({ age: now - f.recvAt }, f)) : [],
       self: st.screen === 'playing' ? selfHud(now) : null,
       cues: cueViews,
@@ -582,7 +587,16 @@
         cause = self ? r.shooter + "'s gauntlet snapped " + v + ' (themself).' : v + ' was snapped by ' + r.shooter + "'s gauntlet.";
         break;
       case 'turret':
-        cause = v + ' was walled in and shot by ' + r.shooter + "'s turrets.";
+        cause = v + ' was walled in and blown up by ' + r.shooter + "'s turrets.";
+        break;
+      case 'nuke':
+        cause = v + ' was wiped out by ' + r.shooter + "'s nuke.";
+        break;
+      case 'laser':
+        cause = self ? v + ' was hit by their own laser ricochet.' : v + ' was hit by ' + r.shooter + "'s laser.";
+        break;
+      case 'mine':
+        cause = self ? v + ' stepped on their own mine.' : v + ' drove onto ' + r.shooter + "'s mine.";
         break;
       default:
         if (self) cause = v + ' was hit by their own ricochet.';

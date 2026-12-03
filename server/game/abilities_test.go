@@ -311,10 +311,13 @@ func TestGauntletSnapsHalfTheLobby(t *testing.T) {
 	}
 }
 
-func TestWallCagesTheOpponentAndTurretsFire(t *testing.T) {
-	w := openWorld()
+// Holden, Dec 2 (revised): the wall traps the opponent, 4 turrets pop up and
+// spray it for 2 s, then the tank blows up. No instant kill, hearts don't help.
+func TestWallTrapsThenBlowsUpAfterTheSpray(t *testing.T) {
+	w := heartsWorld()
 	place(w, "P1", 160, 270, 0)
 	p2 := place(w, "P2", 700, 270, math.Pi)
+	p2.Hearts = 6 // even a mega tank
 	give(w, "P1", PowerWall)
 	if !w.Use("P1") {
 		t.Fatal("wall refused")
@@ -323,36 +326,32 @@ func TestWallCagesTheOpponentAndTurretsFire(t *testing.T) {
 	if !hasFX(ev, FXCage) || len(w.Walls()) != 4 {
 		t.Fatalf("cage: effects %+v, walls %d; want a cage of 4", ev.Effects, len(w.Walls()))
 	}
-	for _, b := range w.Walls() {
-		if d := math.Hypot(b.X-p2.X, b.Y-p2.Y); d > 60 {
-			t.Errorf("cage wall %+v is %.0f from P2, want around it", b, d)
+	for _, e := range ev.Effects {
+		if e.Kind == FXCage && (e.Target != "P2" || !near(e.Dur, w.Cfg.CageDelay+w.Cfg.CageSpray)) {
+			t.Errorf("cage fx %+v, want target P2 and dur %.1f", e, w.Cfg.CageDelay+w.Cfg.CageSpray)
 		}
 	}
-	// The caged tank cannot drive out.
+	// The caged tank cannot drive out, and is not hurt while it is sprayed.
 	w.SetInput("P2", 1, 0)
-	ev = stepFor(w, 0.6) // turrets fire at 0.4 s
+	ev = stepFor(w, 2.3) // pop-up 0.5 s + spray 2 s = 2.5 s
+	if ev.Result != nil || !p2.Alive || p2.Hearts != 6 {
+		t.Fatalf("at 2.3 s: result %+v, alive %v, hearts %d; want still alive and unhurt", ev.Result, p2.Alive, p2.Hearts)
+	}
 	if math.Abs(p2.X-700) > 20 {
 		t.Errorf("caged P2 drove to x=%v", p2.X)
 	}
+	if len(w.Shells) != 0 || len(ev.Bounces) != 0 {
+		t.Errorf("turret bullets must be visual only: %d shells, %d bounces", len(w.Shells), len(ev.Bounces))
+	}
+	ev = stepFor(w, 0.3)
 	want := Result{Winner: "P1", Shooter: "P1", Eliminated: "P2", Cause: CauseTurret}
-	if ev.Result == nil || *ev.Result != want || !hasFX(ev, FXTurret) {
-		t.Fatalf("result %+v, turret fx %v; want P2 eliminated by turrets", ev.Result, hasFX(ev, FXTurret))
+	if ev.Result == nil || *ev.Result != want || !hasFX(ev, FXTankBoom) {
+		t.Fatalf("after the spray: result %+v, boom %v; want P2 blown up", ev.Result, hasFX(ev, FXTankBoom))
 	}
 }
 
-func TestWallBeatsSixHeartsAndNeedsAnOpponent(t *testing.T) {
+func TestWallNeedsAnOpponent(t *testing.T) {
 	w := NewWorld(DefaultConfig(), Layout{Boxes: []Box{{X: 480, Y: 100, Length: 60, Width: 60}}})
-	w.Rand = rand.New(rand.NewPCG(1, 2))
-	p2 := w.Tank("P2")
-	p2.Hearts = 6 // a mega tank survives 5 turret shells, not all 8
-	give(w, "P1", PowerWall)
-	w.Use("P1")
-	stepFor(w, 0.6)
-	if p2.Alive {
-		t.Fatal("8 turret shells should beat 6 hearts")
-	}
-
-	w = NewWorld(DefaultConfig(), Layout{Boxes: []Box{{X: 480, Y: 100, Length: 60, Width: 60}}})
 	w.Rand = rand.New(rand.NewPCG(1, 2))
 	w.Tank("P2").Alive = false // no opponent: nothing to cage
 	give(w, "P1", PowerWall)
@@ -367,17 +366,122 @@ func TestWallBeatsSixHeartsAndNeedsAnOpponent(t *testing.T) {
 	}
 }
 
-func TestCageWallsDisappearAfterTheirTime(t *testing.T) {
+func TestCageComesDownIfItsTargetDiesFirst(t *testing.T) {
 	w := NewWorld(DefaultConfig(), Layout{Boxes: []Box{{X: 480, Y: 100, Length: 60, Width: 60}}})
 	w.Rand = rand.New(rand.NewPCG(1, 2))
 	give(w, "P1", PowerWall)
 	w.Use("P1")
 	w.Step(dt)
-	for _, c := range w.cages {
-		c.fired = true // skip the turrets to watch the cage expire
-	}
-	stepFor(w, 2.6)
+	w.Tank("P2").Alive = false // e.g. knocked out by something else
+	w.Step(dt)
 	if len(w.Walls()) != 0 || len(w.Boxes) != 1 {
-		t.Errorf("after 2.5 s: walls %+v, boxes %+v; want only the map's prop", w.Walls(), w.Boxes)
+		t.Errorf("walls %+v, boxes %+v; want only the map's prop", w.Walls(), w.Boxes)
+	}
+}
+
+func TestNukeWarnsThenWipesOutEveryoneElse(t *testing.T) {
+	w := heartsWorld()
+	p1, p2 := w.Tank("P1"), w.Tank("P2")
+	p2.Hearts = 6
+	give(w, "P1", PowerNuke)
+	if !w.Use("P1") {
+		t.Fatal("nuke refused")
+	}
+	ev := stepFor(w, 1.9)
+	if !hasFX(ev, FXNuke) || ev.Result != nil {
+		t.Fatalf("during the warning: nuke fx %v, result %+v; want the warning and no result yet", hasFX(ev, FXNuke), ev.Result)
+	}
+	ev = stepFor(w, 0.2)
+	want := Result{Winner: "P1", Shooter: "P1", Eliminated: "P2", Cause: CauseNuke}
+	if ev.Result == nil || *ev.Result != want || !hasFX(ev, FXNukeBlast) {
+		t.Fatalf("after 2 s: result %+v, blast %v; want P2 wiped out", ev.Result, hasFX(ev, FXNukeBlast))
+	}
+	if !p1.Alive || p1.Hearts != 3 {
+		t.Errorf("the user survives untouched: alive %v hearts %d", p1.Alive, p1.Hearts)
+	}
+}
+
+func TestLaserRicochetsAndCostsAHeart(t *testing.T) {
+	w := heartsWorld()
+	place(w, "P1", 160, 100, -math.Pi/4) // aims up-right at the top wall
+	p2 := place(w, "P2", 800, 270, math.Pi)
+	give(w, "P1", PowerLaser)
+	if !w.Use("P1") {
+		t.Fatal("laser refused")
+	}
+	ev := w.Step(dt)
+	var beam *Effect
+	for i := range ev.Effects {
+		if ev.Effects[i].Kind == FXLaser {
+			beam = &ev.Effects[i]
+		}
+	}
+	if beam == nil || len(beam.Points) < 3 {
+		t.Fatalf("laser fx %+v, want a beam with at least one ricochet", beam)
+	}
+	if len(beam.Points) > 5 {
+		t.Errorf("beam has %d points, want at most 3 bounces", len(beam.Points))
+	}
+	if len(ev.Bounces) != 0 {
+		t.Errorf("a laser must not produce bounce rows, got %d", len(ev.Bounces))
+	}
+	_ = p2
+	// Straight at P2: one heart.
+	w = heartsWorld()
+	place(w, "P1", 160, 270, 0)
+	p2 = place(w, "P2", 600, 270, math.Pi)
+	give(w, "P1", PowerLaser)
+	w.Use("P1")
+	ev = w.Step(dt)
+	if p2.Hearts != 2 || !hasFX(ev, FXHurt) || ev.Result != nil {
+		t.Fatalf("direct laser: hearts %d, result %+v; want 2 hearts left", p2.Hearts, ev.Result)
+	}
+}
+
+func TestFreezeStopsOpponents(t *testing.T) {
+	w := heartsWorld()
+	p2 := w.Tank("P2")
+	give(w, "P1", PowerFreeze)
+	if !w.Use("P1") {
+		t.Fatal("freeze refused")
+	}
+	w.SetInput("P2", 1, 1)
+	x0, h0 := p2.X, p2.Heading
+	stepFor(w, 1)
+	if p2.X != x0 || p2.Heading != h0 {
+		t.Errorf("frozen P2 moved: x %v→%v heading %v→%v", x0, p2.X, h0, p2.Heading)
+	}
+	if _, ok := w.Fire("P2"); ok {
+		t.Error("frozen P2 fired")
+	}
+	if f := w.FrozenLeft(p2); f <= 1 || f > 1.5+eps {
+		t.Errorf("frozen left = %v, want ~1.5", f)
+	}
+	stepFor(w, 1.6)
+	if _, ok := w.Fire("P2"); !ok {
+		t.Error("P2 still can't fire after 2.5 s")
+	}
+	if w.FrozenLeft(w.Tank("P1")) != 0 {
+		t.Error("the user froze themself")
+	}
+}
+
+func TestMineArmsThenBlowsUpAnOpponent(t *testing.T) {
+	w := heartsWorld()
+	place(w, "P1", 300, 270, 0)
+	p2 := place(w, "P2", 700, 270, math.Pi)
+	give(w, "P1", PowerMine)
+	if !w.Use("P1") || len(w.Mines) != 1 {
+		t.Fatalf("mine not dropped: %+v", w.Mines)
+	}
+	stepFor(w, 1)
+	if len(w.Mines) != 1 {
+		t.Fatal("the mine went off under its own owner")
+	}
+	p2.X, p2.Y = w.Mines[0].X+20, w.Mines[0].Y // drive onto it
+	ev := w.Step(dt)
+	if !hasFX(ev, FXExplosion) || len(w.Mines) != 0 || p2.Hearts != 2 {
+		t.Fatalf("mine: explosion %v, mines %d, hearts %d; want it to blow and cost a heart",
+			hasFX(ev, FXExplosion), len(w.Mines), p2.Hearts)
 	}
 }
