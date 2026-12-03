@@ -1,0 +1,83 @@
+# Continuous deployment: every push to main (a merged PR or a direct push) runs
+# `make homelab`, which tests, builds the macOS arm64 binary and restarts the
+# com.bankshot.server agent on Henry's Mac mini. The runner reaches the Mac over
+# Tailscale as an ephemeral tag:ci node. One-time setup: README.md, "Automatic
+# deploys".
+name: Deploy to homelab
+
+on:
+  push:
+    branches: [main]
+    # Docs-only changes don't touch the binary; skip them so they don't restart
+    # the server mid-session.
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch: # Actions tab → "Deploy to homelab" → Run workflow
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer merge waits for the running one, never cancels it
+# halfway through a restart.
+concurrency:
+  group: homelab-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Forks have no secrets and no business deploying.
+    if: github.repository == 'holdenwillett/BankShotProject-CommunicationNetworks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Secrets live in this environment, which only main may use.
+    environment:
+      name: homelab
+      url: http://192.168.50.218:8090
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.CLIENT_ID }}
+          oauth-secret: ${{ secrets.CLIENT_SECRET }}
+          tags: tag:ci
+          ping: ${{ secrets.HOMELAB_HOSTNAME }}
+
+      # deploy/homelab.sh talks to the ssh alias "homelab", as on a laptop.
+      - name: Configure ssh
+        env:
+          SSH_KEY: ${{ secrets.HOMELAB_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.HOMELAB_KNOWN_HOSTS }}
+          HOMELAB_HOSTNAME: ${{ secrets.HOMELAB_HOSTNAME }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/homelab_deploy
+          chmod 600 ~/.ssh/homelab_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host homelab
+              HostName $HOMELAB_HOSTNAME
+              HostKeyAlias homelab
+              User admin
+              IdentityFile ~/.ssh/homelab_deploy
+              IdentitiesOnly yes
+              StrictHostKeyChecking yes
+              ConnectTimeout 20
+          EOF
+
+      - name: make homelab
+        run: make homelab
+
+      - name: Agent status
+        if: always()
+        run: make homelab-status || true
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/homelab_deploy

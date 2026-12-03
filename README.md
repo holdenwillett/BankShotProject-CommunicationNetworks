@@ -61,6 +61,48 @@ works for casual play, but don't use it for measurements: it adds a tunnel to ev
   laptops' connections. In Wireshark, filter with `tcp.port == 8090 && ip.addr == <P2-laptop-IP>`.
   `en1` is the Mac's Wi-Fi; if it gets Ethernet, use that interface instead.
 
+### Automatic deploys
+
+`.github/workflows/deploy-homelab.yml` runs `make homelab` on every push to `main` (merged PRs included),
+so nobody has to deploy by hand. Pushes that change only `docs/` or Markdown are skipped. You can also
+start a deploy from the Actions tab ("Deploy to homelab" → Run workflow). The GitHub runner joins the
+tailnet as a short-lived `tag:ci` node and uses its own ssh key, so it does the same thing
+`make homelab` does from a laptop.
+
+**A deploy restarts the server and ends any game in progress.** Don't merge to `main` during an
+evidence run.
+
+One-time setup:
+
+1. **Tailscale (Henry, admin console).**
+   - In the access policy, add `"tagOwners": {"tag:ci": ["autogroup:admin"]}`.
+   - If the policy is not allow-all, also let `tag:ci` reach the Mac mini on `tcp:22`.
+   - Under Settings → OAuth clients, create a client with the **Auth Keys (write)** scope and the tag
+     `tag:ci`.
+2. **Deploy key (Henry, on a laptop with the `homelab` alias).** The key only accepts tailnet
+   addresses and gets no terminal or forwarding:
+   ```sh
+   ssh-keygen -t ed25519 -N '' -C bankshot-ci -f bankshot_ci
+   echo "from=\"100.64.0.0/10\",restrict $(cat bankshot_ci.pub)" | ssh homelab 'cat >> ~/.ssh/authorized_keys'
+   grep '^macmini ssh-ed25519' ~/.ssh/known_hosts | sed 's/^macmini/homelab/'   # HOMELAB_KNOWN_HOSTS
+   ```
+3. **GitHub (Holden; secrets need repo admin).**
+   - Settings → Environments → New environment `homelab`.
+   - Set Deployment branches to "Selected branches" → `main`.
+   - Add these environment secrets:
+
+   | Secret | Value |
+   |---|---|
+   | `CLIENT_ID`, `CLIENT_SECRET` | the Tailscale OAuth client from step 1 |
+   | `HOMELAB_SSH_KEY` | the whole `bankshot_ci` private key file |
+   | `HOMELAB_KNOWN_HOSTS` | the line printed by the `grep` in step 2 |
+   | `HOMELAB_HOSTNAME` | the Mac mini's MagicDNS name (`Host homelab` → `HostName` in Henry's ssh config) |
+
+   Then delete `bankshot_ci` from the laptop.
+
+To turn it off, disable the workflow in the Actions tab. To revoke access, delete the
+`bankshot-ci` line from `~/.ssh/authorized_keys` on the Mac and the OAuth client in Tailscale.
+
 ## Release binaries and the submission ZIP
 
 `make dist` builds `dist/bankshot-{linux-amd64,darwin-arm64,darwin-amd64,windows-amd64.exe}`. Each one
