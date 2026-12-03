@@ -55,7 +55,8 @@ works for casual play, but don't use it for measurements: it adds a tunnel to ev
   at login.
 - **Logs.** Server output goes to `~/bankshot/logs/server.log`. The timing CSVs and (with the homelab
   default `HOMELAB_DEBUG=1`) the delivery CSV go to the same folder.
-- **The client is built into the binary.** After Holden changes `public/`, run `make homelab` again.
+- **The client is built into the binary.** A change to `public/` reaches the homelab when it is merged to
+  `main` (automatic deploy), or with `make homelab`.
 - **Capturing for the report.** On the Mac mini, run
   `sudo tcpdump -i en1 -w ~/bankshot/logs/<runId>.pcap tcp port 8090`. That one file holds both
   laptops' connections. In Wireshark, filter with `tcp.port == 8090 && ip.addr == <P2-laptop-IP>`.
@@ -182,4 +183,4 @@ go build -o bankshot .     # single binary with the client built in
 | `server/delivery` | per-browser hold queue (the P2 delay) and the `-debug` delivery log |
 | `server/analysis`, `cmd/summarize` | results tables from the CSVs |
 | `deploy/`, `Makefile` | homelab launchd agent, release builds, ZIP |
-| `public/` | browser client (Holden) |
+| `public/` | browser client |
