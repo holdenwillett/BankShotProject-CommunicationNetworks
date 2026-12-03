@@ -16,8 +16,8 @@ import (
 	"bankshot/server/game"
 )
 
-// Surfaces the client can draw.
-var Surfaces = []string{"wood", "tile", "rug"}
+// Surfaces the client can draw (Holden chose wood and tile, Dec 2).
+var Surfaces = []string{"wood", "tile"}
 
 // Spawn is a tank's starting place. Heading is radians, 0 = facing +x.
 type Spawn struct {
@@ -37,13 +37,30 @@ type Obstacle struct {
 	Rotation float64 `json:"rotation"`
 }
 
-// Map is one layout from the pool.
+// Shape is the size of a random prop before any turn.
+type Shape struct {
+	Length float64 `json:"length"`
+	Width  float64 `json:"width"`
+}
+
+// Random adds Count props at new random positions every round (Holden,
+// Dec 2). Each takes a random shape from Shapes; with Turn it may also be
+// placed a quarter turn round (length and width swapped). Place lays them out.
+type Random struct {
+	Count  int     `json:"count"`
+	Shapes []Shape `json:"shapes"`
+	Turn   bool    `json:"turn"`
+}
+
+// Map is one layout from the pool. Obstacles are fixed every round; Random,
+// if set, adds props that move each round (see Place).
 type Map struct {
 	ID        string     `json:"id"`
 	Name      string     `json:"name"`
 	Surface   string     `json:"surface"`
 	Spawns    []Spawn    `json:"spawns"`
 	Obstacles []Obstacle `json:"obstacles"`
+	Random    *Random    `json:"random,omitempty"`
 }
 
 // Layout is the map's geometry for the simulation.
@@ -181,7 +198,124 @@ func Validate(m Map, cfg game.Config) error {
 	} else if a, b := m.Spawns[0], m.Spawns[1]; math.Hypot(a.X-b.X, a.Y-b.Y) < 2*R {
 		bad("the P1 and P2 spawns overlap")
 	}
+	if r := m.Random; r != nil {
+		switch {
+		case r.Count < 0:
+			bad("random count %d is negative", r.Count)
+		case r.Count > 0 && len(r.Shapes) == 0:
+			bad("random count %d needs at least one shape", r.Count)
+		}
+		for i, s := range r.Shapes {
+			if s.Length <= 0 || s.Width <= 0 {
+				bad("random shape %d: size %v x %v", i, s.Length, s.Width)
+			}
+		}
+		// Prove the random props always fit, so a round can never fail to
+		// start: lay out feasibilityRounds rounds with fixed seeds.
+		if len(errs) == 0 && r.Count > 0 {
+			for seed := uint64(0); seed < feasibilityRounds; seed++ {
+				if _, err := m.Place(rand.New(rand.NewPCG(seed, feasibilitySeed)), cfg); err != nil {
+					bad("random props: %v", err)
+					break
+				}
+			}
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// How Validate proves a map's random props always fit.
+const (
+	feasibilityRounds = 200
+	feasibilitySeed   = 0x5eed
+)
+
+// Retry limits for placing random props. With the shipped pool a layout
+// almost always succeeds on its first attempt; the limits only stop an
+// impossible map from looping forever.
+const (
+	layoutTries = 100
+	propTries   = 200
+)
+
+// Place lays out one round of m: its fixed obstacles plus Random.Count props
+// at new random positions, on whole units, following every rule Validate
+// checks (tank-sized gaps to walls and to every other prop, and clear spawns).
+// The result has Random cleared, so it can go straight to Layout and to the
+// browsers. A map without random props is returned with a copy of its
+// obstacles. The error means m's random props cannot fit; Validate rejects
+// such a map at load, so the server never sees it.
+func (m Map) Place(rng *rand.Rand, cfg game.Config) (Map, error) {
+	out := m
+	out.Random = nil
+	out.Obstacles = slices.Clone(m.Obstacles)
+	if out.Obstacles == nil {
+		out.Obstacles = []Obstacle{}
+	}
+	if m.Random == nil || m.Random.Count == 0 {
+		return out, nil
+	}
+	R := cfg.TankRadius
+	pass := 2*R + passMargin
+	for attempt := 0; attempt < layoutTries; attempt++ {
+		props := slices.Clone(out.Obstacles)
+		for i := 0; i < m.Random.Count && props != nil; i++ {
+			placed := false
+			for try := 0; try < propTries && !placed; try++ {
+				s := m.Random.Shapes[rng.IntN(len(m.Random.Shapes))]
+				length, width := s.Length, s.Width
+				if m.Random.Turn && rng.IntN(2) == 1 {
+					length, width = width, length
+				}
+				x, okX := randomCenter(rng, length, cfg.Width, pass)
+				y, okY := randomCenter(rng, width, cfg.Height, pass)
+				if !okX || !okY {
+					return Map{}, fmt.Errorf("a %v x %v prop does not fit in the arena", length, width)
+				}
+				o := Obstacle{X: x, Y: y, Length: length, Width: width}
+				if fits(o, props, m.Spawns, R, pass) {
+					props = append(props, o)
+					placed = true
+				}
+			}
+			if !placed {
+				props = nil
+			}
+		}
+		if props != nil {
+			out.Obstacles = props
+			return out, nil
+		}
+	}
+	return Map{}, fmt.Errorf("could not place %d props in %d tries", m.Random.Count, layoutTries)
+}
+
+// randomCenter picks a whole-unit center so a prop of this size keeps at
+// least pass to both walls along one axis.
+func randomCenter(rng *rand.Rand, size, span, pass float64) (float64, bool) {
+	lo := math.Ceil(pass + size/2)
+	hi := math.Floor(span - pass - size/2)
+	if hi < lo {
+		return 0, false
+	}
+	return lo + float64(rng.IntN(int(hi-lo)+1)), true
+}
+
+// fits reports whether o can join props under Validate's rules. Wall gaps are
+// already guaranteed by randomCenter.
+func fits(o Obstacle, props []Obstacle, spawns []Spawn, R, pass float64) bool {
+	b := o.rect()
+	for _, p := range props {
+		if gap(p.rect(), b) < pass {
+			return false
+		}
+	}
+	for _, s := range spawns {
+		if gap(b, rect{s.X, s.X, s.Y, s.Y})-R < spawnClear {
+			return false
+		}
+	}
+	return true
 }
 
 // Maps returns the pool in file order.

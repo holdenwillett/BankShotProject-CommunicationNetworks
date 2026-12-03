@@ -2,6 +2,7 @@ package maps
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"strings"
@@ -155,6 +156,150 @@ func TestPickFromOneMapPool(t *testing.T) {
 	}
 	if m := p.Pick(rand.New(rand.NewPCG(1, 2)), "only"); m.ID != "only" {
 		t.Errorf("Pick = %q, want the only map even if it was last", m.ID)
+	}
+}
+
+// randomMap has no fixed props and count random boxes of shape s per round.
+func randomMap(id string, count int, s Shape, turn bool) Map {
+	m := validMap(id)
+	m.Obstacles = nil
+	m.Random = &Random{Count: count, Shapes: []Shape{s}, Turn: turn}
+	return m
+}
+
+func TestPlaceFollowsTheRulesEveryRound(t *testing.T) {
+	tests := []Map{
+		randomMap("blocks", 4, Shape{60, 60}, false),
+		randomMap("bars", 3, Shape{160, 26}, true),
+		func() Map { // a fixed prop plus random ones around it
+			m := validMap("mixed")
+			m.Random = &Random{Count: 2, Shapes: []Shape{{60, 60}, {120, 26}}, Turn: true}
+			return m
+		}(),
+	}
+	for _, m := range tests {
+		t.Run(m.ID, func(t *testing.T) {
+			want := len(m.Obstacles) + m.Random.Count
+			layouts := map[string]bool{}
+			for seed := uint64(0); seed < 2000; seed++ {
+				got, err := m.Place(rand.New(rand.NewPCG(seed, 3)), cfg)
+				if err != nil {
+					t.Fatalf("seed %d: %v", seed, err)
+				}
+				if len(got.Obstacles) != want || got.Random != nil {
+					t.Fatalf("seed %d: %d obstacles (random %v), want %d placed", seed, len(got.Obstacles), got.Random, want)
+				}
+				if err := Validate(got, cfg); err != nil {
+					t.Fatalf("seed %d: placed layout breaks the rules: %v\n%+v", seed, err, got.Obstacles)
+				}
+				for i, o := range got.Obstacles {
+					if i < len(m.Obstacles) && o != m.Obstacles[i] {
+						t.Fatalf("seed %d: fixed prop %d moved: %+v", seed, i, o)
+					}
+					if o.X != math.Round(o.X) || o.Y != math.Round(o.Y) {
+						t.Fatalf("seed %d: prop %+v is not on whole units", seed, o)
+					}
+				}
+				b, _ := json.Marshal(got.Obstacles)
+				layouts[string(b)] = true
+			}
+			// Random means random: nearly every round should look different.
+			if len(layouts) < 1900 {
+				t.Errorf("only %d distinct layouts in 2000 rounds", len(layouts))
+			}
+		})
+	}
+}
+
+func TestPlaceTurnsBarsBothWays(t *testing.T) {
+	count := func(turn bool) (horizontal, vertical int) {
+		m := randomMap("bars", 3, Shape{160, 26}, turn)
+		for seed := uint64(0); seed < 300; seed++ {
+			got, err := m.Place(rand.New(rand.NewPCG(seed, 5)), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range got.Obstacles {
+				if o.Length > o.Width {
+					horizontal++
+				} else {
+					vertical++
+				}
+			}
+		}
+		return
+	}
+	if h, v := count(true); h == 0 || v == 0 {
+		t.Errorf("turn: %d horizontal, %d vertical bars; want both", h, v)
+	}
+	if _, v := count(false); v != 0 {
+		t.Errorf("no turn: %d vertical bars, want 0", v)
+	}
+}
+
+func TestPlaceWithoutRandomKeepsTheMap(t *testing.T) {
+	m := validMap("fixed")
+	got, err := m.Place(rand.New(rand.NewPCG(1, 2)), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Obstacles) != 1 || got.Obstacles[0] != m.Obstacles[0] {
+		t.Errorf("Place changed a map without random props: %+v", got.Obstacles)
+	}
+	got.Obstacles[0].X = 1
+	if m.Obstacles[0].X != 480 {
+		t.Error("Place returned the definition's own slice")
+	}
+}
+
+func TestPlaceIsReproducible(t *testing.T) {
+	m := randomMap("blocks", 4, Shape{60, 60}, false)
+	a, _ := m.Place(rand.New(rand.NewPCG(42, 1)), cfg)
+	b, _ := m.Place(rand.New(rand.NewPCG(42, 1)), cfg)
+	if fmt.Sprint(a.Obstacles) != fmt.Sprint(b.Obstacles) {
+		t.Errorf("same seed, different layouts:\n%+v\n%+v", a.Obstacles, b.Obstacles)
+	}
+}
+
+func TestValidateRandom(t *testing.T) {
+	tests := []struct {
+		name    string
+		random  Random
+		wantErr string // "" = valid
+	}{
+		{"valid", Random{Count: 3, Shapes: []Shape{{160, 26}}, Turn: true}, ""},
+		{"zero count", Random{}, ""},
+		{"negative count", Random{Count: -1, Shapes: []Shape{{60, 60}}}, "count"},
+		{"count without shapes", Random{Count: 2}, "shape"},
+		{"zero-size shape", Random{Count: 1, Shapes: []Shape{{0, 60}}}, "shape"},
+		{"too many to fit", Random{Count: 60, Shapes: []Shape{{120, 120}}}, "random"},
+		{"too big for the arena", Random{Count: 1, Shapes: []Shape{{2000, 30}}}, "random"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := validMap("r")
+			m.Obstacles = nil
+			r := tt.random
+			m.Random = &r
+			err := Validate(m, cfg)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("Validate() = %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("Validate() = %v, want an error mentioning %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadKeepsRandomRules(t *testing.T) {
+	p, err := Load(poolFS(t, randomMap("bars", 3, Shape{160, 26}, true)), "maps.json", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := p.ByID("bars")
+	if m.Random == nil || m.Random.Count != 3 || !m.Random.Turn || m.Random.Shapes[0] != (Shape{160, 26}) {
+		t.Errorf("loaded random = %+v", m.Random)
 	}
 }
 

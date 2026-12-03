@@ -4,8 +4,8 @@
 // the network or game state, so what's on screen is exactly what client.js
 // says it drew (client.js sends bounceDrawn based on that).
 //
-// Look: two toy tanks set down on a real surface (wooden table, tiled floor or
-// woven rug), seen from overhead, inside a molded plastic rim.
+// Look: two toy tanks set down on a real surface (wooden table or tiled
+// floor), seen from overhead, inside a molded plastic rim.
 //
 // Board layout in world units (top to bottom):
 //   HUD_H  paper labels: player, big "Bounce #N", round and P2 delay
@@ -27,10 +27,9 @@
   const PAINT = {
     P1: { body: '#2f6fe0', dark: '#1d4596', light: '#7fa8f0' },
     P2: { body: '#f07a1a', dark: '#a3500c', light: '#f8b073' },
-    CPU: { body: '#8a8f98', dark: '#555a62', light: '#c4c8ce' },
   };
-  const NAMES = { P1: 'Blue P1', P2: 'Orange P2', CPU: 'CPU' };
-  const SURFACES = ['wood', 'tile', 'rug'];
+  const NEUTRAL = { body: '#8a8f98', dark: '#555a62', light: '#c4c8ce' }; // unknown owner
+  const NAMES = { P1: 'Blue P1', P2: 'Orange P2' };
 
   const C = {
     page: '#101317',
@@ -48,7 +47,7 @@
   };
 
   function paint(id) {
-    return PAINT[id] || PAINT.CPU;
+    return PAINT[id] || NEUTRAL;
   }
 
   // Deterministic random numbers, so both laptops draw an identical surface.
@@ -153,50 +152,7 @@
     g.fill();
   }
 
-  function paintRug(g, w, h) {
-    const r = rng(37);
-    g.fillStyle = '#7a3a33';
-    g.fillRect(0, 0, w, h);
-    // Woven loops: small arcs in rows, slightly irregular.
-    const step = 6;
-    g.lineWidth = 1.2;
-    for (let y = 3, row = 0; y < h; y += step, row++) {
-      g.strokeStyle = row % 2 === 0 ? 'rgba(255,215,190,0.07)' : 'rgba(30,8,6,0.10)';
-      g.beginPath();
-      for (let x = 3 + (row % 2) * 3; x < w; x += step) {
-        const jx = (r() - 0.5) * 0.8;
-        g.moveTo(x - 2.4 + jx, y + 1);
-        g.arc(x + jx, y + 1, 2.4, Math.PI, 0);
-      }
-      g.stroke();
-    }
-    // Border band with a diamond pattern; the middle stays plain.
-    const band = 30;
-    g.fillStyle = 'rgba(25,40,48,0.45)';
-    g.fillRect(0, 0, w, band);
-    g.fillRect(0, h - band, w, band);
-    g.fillRect(0, band, band, h - 2 * band);
-    g.fillRect(w - band, band, band, h - 2 * band);
-    g.fillStyle = 'rgba(232,196,120,0.35)';
-    const diamond = (x, y) => {
-      g.beginPath();
-      g.moveTo(x, y - 7); g.lineTo(x + 7, y); g.lineTo(x, y + 7); g.lineTo(x - 7, y);
-      g.closePath();
-      g.fill();
-    };
-    for (let x = 30; x < w - 15; x += 30) { diamond(x, band / 2); diamond(x, h - band / 2); }
-    for (let y = 60; y < h - 45; y += 30) { diamond(band / 2, y); diamond(w - band / 2, y); }
-    // A few loose loops sitting up beside the border.
-    g.strokeStyle = 'rgba(255,220,200,0.25)';
-    g.lineWidth = 1.5;
-    for (let n = 0; n < 6; n++) {
-      g.beginPath();
-      g.arc(w * 0.12 + n * 7, h - band - 10 - (n % 2) * 4, 3, Math.PI, 0);
-      g.stroke();
-    }
-  }
-
-  const PAINTERS = { wood: paintWood, tile: paintTile, rug: paintRug };
+  const PAINTERS = { wood: paintWood, tile: paintTile };
 
   // Solid prop: a painted toy block, edges exactly on its collision bounds.
   // Dark green so it stands apart from both wood and tile and from both tanks.
@@ -294,8 +250,7 @@
       ctx.drawImage(getStatic(scene), 0, 0);
 
       ctx.setTransform(k, 0, 0, k, RIM * k, (HUD_H + RIM) * k);
-      const labels = scene.labels || {};
-      for (const t of scene.tanks) drawTank(t, a.tankRadius, t.id === scene.you, labels[t.id] || t.id);
+      for (const t of scene.tanks) drawTank(t, a.tankRadius, t.id === scene.you);
       for (const s of scene.shells) drawShell(s, a.shellRadius);
       for (const c of scene.cues) drawMarker(c, a);
       if (scene.fixture) drawFixtureBanner(a);
@@ -306,7 +261,7 @@
 
     // Overhead toy tank: two molded tracks, a painted hull, a short turret
     // and a projecting barrel so the heading reads at a glance.
-    function drawTank(t, r, isYou, label) {
+    function drawTank(t, r, isYou) {
       const p = paint(t.id);
       const alive = t.alive !== false;
       const L = r * 2.1; // hull length along heading
@@ -383,7 +338,7 @@
 
       // Label chip under the tracks (screen-aligned, never rotated).
       ctx.globalAlpha = 1;
-      const text = label + (isYou ? ' (you)' : '');
+      const text = t.id + (isYou ? ' (you)' : '');
       ctx.font = 'bold 13px system-ui, sans-serif';
       const tw = ctx.measureText(text).width + 10;
       const ly = r + 8;
@@ -519,5 +474,5 @@
     return { layout, draw };
   }
 
-  window.BankshotRender = { createRenderer, PAINT, NAMES, SURFACES, HUD_H, RIM };
+  window.BankshotRender = { createRenderer, PAINT, NAMES, HUD_H, RIM };
 })();

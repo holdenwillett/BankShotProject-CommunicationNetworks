@@ -395,7 +395,17 @@ func (r *Room) startRound() {
 	var layout game.Layout
 	var info *proto.MapInfo
 	r.activeMap = ""
-	if m, ok := r.chooseMap(); ok {
+	if def, ok := r.chooseMap(); ok {
+		// A map's random props get new positions every round, locked or not.
+		// Layout and mapInfo both use the placed map, so the simulation and
+		// both browsers share one layout. The pool proved at load that the
+		// props always fit; if that ever fails, play the fixed props only.
+		m, err := def.Place(r.cfg.Rand, r.cfg.Game)
+		if err != nil {
+			r.cfg.Logf("run %s: map %q: %v; playing its fixed props only", r.runID, def.ID, err)
+			m = def
+			m.Random = nil
+		}
 		layout, info = m.Layout(), mapInfo(m)
 		r.activeMap, r.lastMapID = m.ID, m.ID
 	}

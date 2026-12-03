@@ -1,18 +1,18 @@
 // fixture.js: OFFLINE TEST FIXTURE ONLY. This is not the game server.
 //
 // Active only when the page URL has ?fixture. It imitates the server side of
-// docs/PROTOCOL.md closely enough to exercise client.js and render.js (drawing,
-// controls, bounce cues, bounceDrawn, result, restart) before Henry's server
-// exists. Its physics is deliberately simple and is NOT a reference for
-// server/game.js. Messages go through the same JSON parse path as a real
-// WebSocket so client.js cannot tell the difference.
+// docs/PROTOCOL.md closely enough to exercise client.js and render.js in edge
+// cases that are hard to stage with real players (two cues in one frame, a
+// bounce and the end together, a full room, an opponent leaving, the P2 hold).
+// Its physics is deliberately simple: walls only, always the open table. It is
+// NOT a reference for server/game; maps and props are tested on the real
+// server (`go run . -public ./public -map random`, two browser tabs). Messages
+// go through the same JSON parse path as a real WebSocket.
 //
 // Press Play on the title screen to "connect".
 // Scenarios:
 //   ?fixture            P1 fires one demo shell at a slight angle; you can drive and fire
 //   ?fixture=burst      two bounces in the same tick, then a bounce and the end in the same tick
-//   ?fixture=maps       a random map from public/maps.json every round, no immediate repeat
-//                       (what docs/PROTOCOL.md asks the server to do); &map=<id> forces one
 //   ?fixture=full       the room is full: the title screen explains and no seat is taken
 //   ?fixture=leave      the opponent leaves 2.5 s into the round
 // Options:
@@ -53,15 +53,6 @@
       this.timer = null;
       this.endKind = ['hit', 'self', 'draw'].includes(opts.end) ? opts.end : 'hit';
       this.waitMs = opts.waitMs === 'never' ? null : Number(opts.waitMs || 1500);
-      this.forceMap = opts.map || null;
-      this.pool = [];
-      this.lastMapId = null;
-      if (this.scenario === 'maps' || this.scenario === 'props') {
-        fetch('maps.json')
-          .then((r) => r.json())
-          .then((j) => { this.pool = j.maps || []; })
-          .catch((e) => console.warn('[fixture] could not load maps.json', e));
-      }
       window.__fixture = this;
 
       setTimeout(() => {
@@ -214,78 +205,13 @@
         this._addShell('P1', 200, 270, Math.cos(a) * SHELL_SPEED, Math.sin(a) * SHELL_SPEED);
       }
 
-      // `map` on start (docs/PROTOCOL.md). Only the maps scenario sends one, so
-      // the other scenarios exercise the client's fallback surface choice.
-      this.map = null;
-      const def = this._pickMap();
-      if (def) {
-        this.map = { id: def.id, name: def.name, surface: def.surface, obstacles: def.obstacles };
-        this.lastMapId = def.id;
-        for (const sp of def.spawns) Object.assign(this._tank(sp.id), { x: sp.x, y: sp.y, heading: sp.heading });
-        // The demo shell starts just ahead of P1's barrel instead of a fixed spot.
-        const p1 = this._tank('P1');
-        const s = this.shells[0];
-        if (s) {
-          const a = p1.heading - 0.35;
-          Object.assign(s, { x: p1.x + Math.cos(p1.heading) * 40, y: p1.y + Math.sin(p1.heading) * 40,
-            vx: Math.cos(a) * SHELL_SPEED, vy: Math.sin(a) * SHELL_SPEED });
-        }
-      }
-
-      const start = { arena: ARENA, tanks: this._poses(), shells: this._shellViews() };
-      if (this.map) start.map = this.map;
+      // Maps and props come only from the real server (server/maps); test them
+      // with `go run . -public ./public -map random` and two browser tabs.
+      const start = { arena: ARENA, map: { id: 'open-table', name: 'Open table', surface: 'wood', obstacles: [] },
+        tanks: this._poses(), shells: this._shellViews() };
       this._send(Object.assign({ type: 'start' }, this._common(), start), true);
       if (!this.timer) this.timer = setInterval(() => this._step(), 1000 / TICK_HZ);
       if (this.scenario === 'leave') setTimeout(() => this._opponentLeaves(), 2500);
-    }
-
-    // Random map from the pool, never the same one twice in a row (if there is a choice).
-    _pickMap() {
-      if (!this.pool.length) return null;
-      if (this.forceMap) return this.pool.find((m) => m.id === this.forceMap) || null;
-      const choices = this.pool.length > 1 ? this.pool.filter((m) => m.id !== this.lastMapId) : this.pool;
-      return choices[Math.floor(Math.random() * choices.length)];
-    }
-
-    // Fixture-only: push a tank back out of any block it drove into.
-    _blockTank(t) {
-      if (!this.map) return;
-      const R = ARENA.tankRadius;
-      for (const o of this.map.obstacles) {
-        const minX = o.x - o.length / 2 - R;
-        const maxX = o.x + o.length / 2 + R;
-        const minY = o.y - o.width / 2 - R;
-        const maxY = o.y + o.width / 2 + R;
-        if (t.x <= minX || t.x >= maxX || t.y <= minY || t.y >= maxY) continue;
-        const push = [t.x - minX, maxX - t.x, t.y - minY, maxY - t.y];
-        const i = push.indexOf(Math.min(...push));
-        if (i === 0) t.x = minX; else if (i === 1) t.x = maxX; else if (i === 2) t.y = minY; else t.y = maxY;
-      }
-    }
-
-    // Fixture-only: a shell bounces off an axis-aligned block. Returns the
-    // contact point or null. (The real server owns obstacle physics.)
-    _bounceOffBlocks(s, x0, y0) {
-      if (!this.map) return null;
-      const r = ARENA.shellRadius;
-      for (const o of this.map.obstacles) {
-        const minX = o.x - o.length / 2 - r;
-        const maxX = o.x + o.length / 2 + r;
-        const minY = o.y - o.width / 2 - r;
-        const maxY = o.y + o.width / 2 + r;
-        if (s.x <= minX || s.x >= maxX || s.y <= minY || s.y >= maxY) continue;
-        if (x0 <= minX || x0 >= maxX) {
-          const edge = x0 <= minX ? minX : maxX;
-          s.x = 2 * edge - s.x;
-          s.vx = -s.vx;
-          return { x: edge, y: s.y };
-        }
-        const edge = y0 <= minY ? minY : maxY;
-        s.y = 2 * edge - s.y;
-        s.vy = -s.vy;
-        return { x: s.x, y: edge };
-      }
-      return null;
     }
 
     _addShell(owner, x, y, vx, vy) {
@@ -313,7 +239,6 @@
         t.heading += t.turn * TURN_RATE * dt;
         t.x = clamp(t.x + Math.cos(t.heading) * t.drive * TANK_SPEED * dt, R, W - R);
         t.y = clamp(t.y + Math.sin(t.heading) * t.drive * TANK_SPEED * dt, R, H - R);
-        this._blockTank(t);
       }
 
       const now = performance.now();
@@ -343,10 +268,6 @@
         }
         s.x = nx;
         s.y = ny;
-        if (!hit) {
-          const c = this._bounceOffBlocks(s, x0, y0);
-          if (c) { cx = c.x; cy = c.y; hit = true; }
-        }
         if (hit) {
           s.bounced = true;
           const id = ++this.bounceId;
