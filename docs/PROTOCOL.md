@@ -39,16 +39,29 @@ never overtake an earlier held `end`. `welcome` and `full` are sent at once. Not
 is held.
 
 **Maps (server side built Dec 2).**
-- **Pool:** the maps in `public/maps.json` (Holden's five: `open-table`, `center-block`, `twin-bars`,
-  `four-pillars`, `offset-walls`). The server reads the same file the browser draws from and refuses to
-  start if any map breaks the geometry rules (props inside the arena, tank-sized gaps, clear spawns).
+- **Pool (revised by Holden, Dec 2):** three maps in `public/maps.json`. The server reads the same
+  file the browser draws from and refuses to start if any map breaks the geometry rules (props inside
+  the arena, tank-sized gaps, clear spawns).
+  | id | surface | props |
+  |---|---|---|
+  | `open-table` | wood | none: the same every round, for the evidence runs |
+  | `scattered-blocks` | tile | 4 blocks, 60 × 60, at new random positions every round |
+  | `scattered-bars` | wood | 3 bars, 160 × 26, new random positions, each randomly horizontal or vertical |
+- **Random props:** a map's optional `random: { count, shapes: [{ length, width }], turn }` adds
+  `count` props that move every round, including each Restart and when the host locks that map. At
+  round start, the server's `maps.Map.Place` picks whole-unit positions that obey the same rules as
+  fixed props: every gap to a wall or another prop is at least 2 × tank radius + 10 (46), and every
+  spawn is at least 30 from a prop. With `turn`, a shape may be placed with length and width swapped.
+  `maps.Load` lays out 200 test rounds per map at startup, so a map whose props can't always fit
+  stops the server. The browsers only ever see the placed result, in `start.map.obstacles`.
 - **Choice (decided by Henry, Dec 2):** `nextMap` is a map ID or `"random"`. The server starts with
   `-map` (default `open-table`), so evidence runs stay on one map unless the host opts in. With
   `"random"`, every round, including each Restart, gets a uniformly random map, never the same one
   twice in a row. `nextMap` is omitted when the server has no map pool.
 - **On the wire:** every `start` carries `map` = `{ id, name, surface, obstacles: [{ x, y, length,
   width, rotation }] }`, and the tanks start at that map's `spawns`. `obstacles` is always an array
-  (`[]` on `open-table`). Each obstacle is a solid box centered at `x,y`, `length` along x and `width`
+  (`[]` on `open-table`) and holds this round's positions: fixed props plus the random ones placed for
+  this round. Both browsers draw it, and the simulation uses the same boxes. Each obstacle is a solid box centered at `x,y`, `length` along x and `width`
   along y; `rotation` is always 0.
 - **Physics:** a shell bounces off a prop with the same `bounce` message as a wall, one bounce ID per
   contact. `x,y` is the shell center at contact: on a flat face that is 5 units (the shell radius) out

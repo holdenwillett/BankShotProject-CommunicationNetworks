@@ -219,7 +219,7 @@
       this.map = null;
       const def = this._pickMap();
       if (def) {
-        this.map = { id: def.id, name: def.name, surface: def.surface, obstacles: def.obstacles };
+        this.map = { id: def.id, name: def.name, surface: def.surface, obstacles: this._placeObstacles(def) };
         this.lastMapId = def.id;
         for (const sp of def.spawns) Object.assign(this._tank(sp.id), { x: sp.x, y: sp.y, heading: sp.heading });
         // The demo shell starts just ahead of P1's barrel instead of a fixed spot.
@@ -237,6 +237,55 @@
       this._send(Object.assign({ type: 'start' }, this._common(), start), true);
       if (!this.timer) this.timer = setInterval(() => this._step(), 1000 / TICK_HZ);
       if (this.scenario === 'leave') setTimeout(() => this._opponentLeaves(), 2500);
+    }
+
+    // This round's obstacles: the map's fixed boxes plus `random.count` boxes at
+    // new random positions. Mirrors maps.Place in server/maps (same rules: every
+    // opening >= 2R+10, no box within R+30 of a spawn, whole units). Offline
+    // only; in a real game the server chooses the layout for both screens.
+    _placeObstacles(def) {
+      const R = ARENA.tankRadius;
+      const gap = 2 * R + 10;
+      const spawnClear = R + 30; // server/maps spawnClear: 30 from the tank's edge
+      const fixed = (def.obstacles || []).map((o) => Object.assign({}, o));
+      const rnd = def.random;
+      if (!rnd || !rnd.count) return fixed;
+      const edges = (b) => [b.x - b.length / 2, b.x + b.length / 2, b.y - b.width / 2, b.y + b.width / 2];
+      const between = (a, b) => {
+        const [ax0, ax1, ay0, ay1] = edges(a);
+        const [bx0, bx1, by0, by1] = edges(b);
+        return Math.hypot(Math.max(0, Math.max(ax0, bx0) - Math.min(ax1, bx1)),
+          Math.max(0, Math.max(ay0, by0) - Math.min(ay1, by1)));
+      };
+      const toSpawn = (s, b) => {
+        const [x0, x1, y0, y1] = edges(b);
+        return Math.hypot(Math.max(0, x0 - s.x, s.x - x1), Math.max(0, y0 - s.y, s.y - y1));
+      };
+      const center = (size, span) => {
+        const lo = Math.ceil(gap + size / 2);
+        const hi = Math.floor(span - gap - size / 2);
+        return lo + Math.floor(Math.random() * (hi - lo + 1));
+      };
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const boxes = fixed.slice();
+        let ok = true;
+        for (let i = 0; i < rnd.count && ok; i++) {
+          ok = false;
+          for (let t = 0; t < 200 && !ok; t++) {
+            const s = rnd.shapes[Math.floor(Math.random() * rnd.shapes.length)];
+            let [length, width] = [s.length, s.width];
+            if (rnd.turn && Math.random() < 0.5) [length, width] = [width, length];
+            const b = { x: center(length, ARENA.width), y: center(width, ARENA.height), length, width, rotation: 0 };
+            if (boxes.every((o) => between(b, o) >= gap) && def.spawns.every((sp) => toSpawn(sp, b) >= spawnClear)) {
+              boxes.push(b);
+              ok = true;
+            }
+          }
+        }
+        if (ok) return boxes;
+      }
+      console.warn('[fixture] could not place random obstacles for', def.id);
+      return fixed;
     }
 
     // Random map from the pool, never the same one twice in a row (if there is a choice).

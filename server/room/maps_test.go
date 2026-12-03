@@ -149,6 +149,68 @@ func TestRandomMapsNeverRepeat(t *testing.T) {
 	}
 }
 
+// A map with random props gets a fresh layout every round, even when the host
+// locks it, and the simulation's boxes are exactly the ones sent to the browsers.
+func TestRandomPropsMoveEveryRound(t *testing.T) {
+	def := []maps.Spawn{{ID: "P1", X: 160, Y: 270}, {ID: "P2", X: 800, Y: 270, Heading: math.Pi}}
+	pool := []maps.Map{{ID: "scattered-bars", Name: "Scattered bars", Surface: "wood", Spawns: def,
+		Obstacles: []maps.Obstacle{},
+		Random:    &maps.Random{Count: 3, Shapes: []maps.Shape{{Length: 160, Width: 26}}, Turn: true}}}
+	b, err := json.Marshal(map[string]any{"maps": pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := maps.Load(fstest.MapFS{"maps.json": {Data: b}}, "maps.json", game.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := mapConfig(t, "scattered-bars")
+	cfg.Maps = p
+	r, err := New(cfg, measure.NewLog(&sink{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, p2 := &fakeClient{name: "p1"}, &fakeClient{name: "p2"}
+	r.Join(p1)
+	r.Join(p2)
+	st := lastOfType(t, p1.take(t), "start")
+	p2.take(t)
+
+	layouts := map[string]bool{}
+	for round := 1; round <= 20; round++ {
+		if round > 1 {
+			endRound(t, r, p1, p2)
+			r.Handle(p1, []byte(fmt.Sprintf(`{"type":"restart","roundId":%d,"delayMs":0}`, round-1)), 0)
+			st = lastOfType(t, p1.take(t), "start")
+			p2.take(t)
+		}
+		m := startMap(t, st)
+		if m["id"] != "scattered-bars" {
+			t.Fatalf("round %d: map %v, want the locked scattered-bars", round, m["id"])
+		}
+		obs := m["obstacles"].([]any)
+		if len(obs) != 3 || len(r.world.Boxes) != 3 {
+			t.Fatalf("round %d: %d obstacles sent, %d in the simulation; want 3 and 3", round, len(obs), len(r.world.Boxes))
+		}
+		placed := maps.Map{ID: "check", Name: "check", Surface: "wood", Spawns: def}
+		for i, v := range obs {
+			o := v.(map[string]any)
+			want := game.Box{X: num(o, "x"), Y: num(o, "y"), Length: num(o, "length"), Width: num(o, "width")}
+			if r.world.Boxes[i] != want {
+				t.Errorf("round %d: simulation box %d = %+v, browsers got %+v", round, i, r.world.Boxes[i], want)
+			}
+			placed.Obstacles = append(placed.Obstacles, maps.Obstacle{X: want.X, Y: want.Y, Length: want.Length, Width: want.Width})
+		}
+		if err := maps.Validate(placed, game.DefaultConfig()); err != nil {
+			t.Errorf("round %d: sent layout breaks the map rules: %v", round, err)
+		}
+		layouts[fmt.Sprint(obs)] = true
+	}
+	if len(layouts) < 18 {
+		t.Errorf("only %d different layouts in 20 rounds", len(layouts))
+	}
+}
+
 func TestSetMap(t *testing.T) {
 	tests := []struct {
 		name      string
