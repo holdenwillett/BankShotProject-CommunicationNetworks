@@ -16,8 +16,8 @@ import (
 	"bankshot/server/game"
 )
 
-// Surfaces the client can draw.
-var Surfaces = []string{"wood", "tile", "rug"}
+// Surfaces the client can draw (Holden chose wood and tile, Dec 2).
+var Surfaces = []string{"wood", "tile"}
 
 // Spawn is a tank's starting place. Heading is radians, 0 = facing +x.
 type Spawn struct {

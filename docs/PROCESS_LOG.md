@@ -304,6 +304,27 @@ _No team test results recorded yet._
   client is still open (Henry's note above).
 - Status: UNVERIFIED (A17, A18).
 
+### 2026-12-02: Cleanup of duplicated and dead code (refactor, not a test result)
+- Asked by: Holden. Review the codebase for overlapping folders, files and functions.
+- What Claude suggested: remove the client-side copies of server logic written before Henry's server
+  sent maps, and the leftovers of options that are no longer used. Keep Henry's layered box types
+  (`maps.Obstacle`, `proto.Obstacle`, `game.Box`) and his two-line `millis` helpers as they are.
+- What we changed:
+  - **`public/fixture.js`** (456 → 328 lines): removed its copies of map picking, random placement
+    (`maps.Map.Place`) and prop physics (`server/game/props.go`). One of these copies had already
+    drifted (spawn clearance 40 vs 30). The fixture now always plays the open table. Maps and props
+    are tested on the real server (`go run . -public ./public -map random`, two browser tabs).
+  - **`public/client.js`:** removed the surface fallback chosen from `roundId` and the `?surface=`
+    option. The server sends every round's surface in `start.map`.
+  - **`public/render.js`:** removed the unused rug surface, the CPU color and name (CPU practice was
+    never built), and the `labels` scene field, which always equaled the player ID.
+  - **`server/maps`:** `Surfaces` is now wood and tile only, matching what the client can draw.
+  - **`server/room/maps_test.go`:** one `loadPool` helper instead of two copies of the pool-loading
+    code.
+- What Claude checked: `go vet ./...` and `go test ./...` pass. The browser check is in the PR.
+- Kept: outside the repo, the old `Bankshot/repo` clone and the Node-era
+  `Bankshot_Implementation_Plan.md` are duplicates, but deleting them is Holden's call.
+
 ## Assumptions to test
 
 Status values: UNVERIFIED → VERIFIED or FAILED, with a link to the entry that settled it.
@@ -325,10 +346,10 @@ The first eight bear directly on bounce timing and the 0/100/200 ms delay.
 | A12 | Drawing shells at raw 20 Hz snapshot positions (no interpolation) is acceptable. | The marker can appear while the drawn shell still looks short of the wall (up to ~50 ms). It's visual only; cue timing doesn't depend on it. | Watch the pilot clip and decide whether viewers find it confusing. | UNVERIFIED |
 | A13 | The proposed message fields in `docs/PROTOCOL.md` match Henry's server. | Any mismatch silently drops messages. | First joint run: the `?debug` panel shows no stale, out-of-order or duplicate counts, and the CSV gets complete rows. | UNVERIFIED |
 | A14 | The new art does not slow the frame. The surface is painted once into an offscreen canvas, but the toy tanks draw more shapes per frame than before. | Slower frames delay `bounceDrawn` (A2) and could differ between the two laptops. | On both laptops, compare `?debug` frame ms and long frames on the title screen and in play against the Dec 1 client. | UNVERIFIED |
-| A15 | A random map every round does not spoil the 0/100/200 ms comparison. | The rematch is how the delay setting changes, so each setting would get a different map: different props, different bank shots, possibly different frame cost. The plan's §7 needs the same layout and opening shot at all three settings. `?surface=` only pins the look, not the props. Props now move every round even on a locked map, except on `open-table`, which has none. | Run all three settings on `open-table` (the server's `-map` default; Henry's map lock keeps it). | UNVERIFIED |
+| A15 | A random map every round does not spoil the 0/100/200 ms comparison. | The rematch is how the delay setting changes, so each setting would get a different map: different props, different bank shots, possibly different frame cost. The plan's §7 needs the same layout and opening shot at all three settings. Props now move every round even on a locked map, except on `open-table`, which has none. | Run all three settings on `open-table` (the server's `-map` default; Henry's map lock keeps it). | UNVERIFIED |
 | A17 | Random prop layouts are playable and fair: spawns are clear, each tank can reach the other, and bank shots off props come back. | `Validate` and `Place` guarantee spacing only. A random layout can still block a direct line of fire or favor one side. | Play several rounds of each random map on two laptops. Note any layout that felt unfair or got a shot stuck; if one does, add a rule to `Validate`. | UNVERIFIED |
 | A18 | A shell bouncing off a prop shows its marker on the prop's visible edge, with one bounce ID per contact. | The client draws prop edges on the `maps.json` bounds; Henry's collision must use the same bounds and the same `bounce` message. | Once the server supports props, fire at a prop with `?debug` on both screens and check the marker and the log row. | UNVERIFIED |
-| A16 | The bounce marker and "Bounce #N" stay readable on camera on every surface. | Wood grain and the rug's border are busier than the old plain floor. | Pilot clip on each surface in the pool; read the label and find the marker frame by frame. | UNVERIFIED |
+| A16 | The bounce marker and "Bounce #N" stay readable on camera on both surfaces. | Wood grain and tile grout are busier than the old plain floor. | Pilot clip on wood and on tile; read the label and find the marker frame by frame. | UNVERIFIED |
 
 ## Open decisions (Holden)
 

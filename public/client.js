@@ -9,7 +9,6 @@
 //
 // URL options:
 //   ?debug               timing/diagnostics panel (always on in fixture mode)
-//   ?surface=wood|tile|rug   pin the play surface on this screen (overrides the round's choice)
 //   ?fixture[=scenario]  run against the offline fixture (public/fixture.js), no server
 (function () {
   'use strict';
@@ -18,15 +17,13 @@
   const params = new URLSearchParams(location.search);
   const FIXTURE = params.has('fixture') ? (params.get('fixture') || 'bounce') : null;
   const DEBUG = params.has('debug') || FIXTURE !== null;
-  const SURFACE_OVERRIDE = R.SURFACES.includes(params.get('surface')) ? params.get('surface') : null;
 
   const WS_PATH = '/';
   const ALLOWED_DELAYS = [0, 100, 200];
   const MARKER_FLASH_MS = 700; // marker fades over this long after it is first drawn
   const DEFAULT_ARENA = { width: 960, height: 540, tankRadius: 18, shellRadius: 5 };
-  // Surfaces used when the server does not name one. Holden chose wooden table
-  // and tiled floor (Dec 2). The rug is still drawable via ?surface=rug.
-  const SURFACE_POOL = ['wood', 'tile'];
+  // Surface on the title and waiting screens, before the server sends a map.
+  const IDLE_SURFACE = 'wood';
   // Where the toy tanks rest on the title and waiting screens (the spawns).
   const SPAWNS = [
     { id: 'P1', x: 160, y: 270, heading: 0, alive: true },
@@ -50,7 +47,7 @@
     roundId: null,
     activeDelay: null, // delay latched for the current round (from start/state)
     arena: Object.assign({}, DEFAULT_ARENA),
-    map: null, // { surface, obstacles } from start, when the server sends one
+    map: null, // the round's { id, name, surface, obstacles } from start
     tanks: [],
     shells: [],
     lastSeq: -1,
@@ -109,7 +106,6 @@
         role: (params.get('as') || 'p1').toUpperCase(),
         delayMs: Number(params.get('delay') || 0),
         waitMs: params.get('wait'),
-        map: params.get('map'),
         end: params.get('end'),
       });
     } else {
@@ -389,12 +385,9 @@
     requestAnimationFrame(frame);
   }
 
+  // The server sends every round's map (server/maps), surface included.
   function currentSurface() {
-    if (SURFACE_OVERRIDE) return SURFACE_OVERRIDE;
-    if (st.map && R.SURFACES.includes(st.map.surface)) return st.map.surface;
-    if (st.roundId === null) return SURFACE_POOL[0];
-    // No map from the server: both screens share roundId, so they agree.
-    return SURFACE_POOL[(st.roundId - 1) % SURFACE_POOL.length];
+    return (st.map && st.map.surface) || IDLE_SURFACE;
   }
 
   function idleTanks() {
@@ -414,7 +407,6 @@
       shells: inRound ? st.shells : [],
       cues: cueViews,
       latestBounceId: st.latestBounceId,
-      labels: { P1: 'P1', P2: 'P2' },
       hud: {
         name: you ? R.NAMES[you] : 'Not joined',
         nameColor: you ? R.PAINT[you].body : null,

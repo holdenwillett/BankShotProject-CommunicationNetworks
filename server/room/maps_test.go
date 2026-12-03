@@ -14,19 +14,13 @@ import (
 	"bankshot/server/measure"
 )
 
-// testPool is a small pool in the maps.json format: a plain map, one with a
-// prop (x 420..540, y 210..330) and one with its own spawns.
-func testPool(t *testing.T) *maps.Pool {
+// defaultSpawns are the usual P1/P2 spawns in the test pools.
+var defaultSpawns = []maps.Spawn{{ID: "P1", X: 160, Y: 270}, {ID: "P2", X: 800, Y: 270, Heading: math.Pi}}
+
+// loadPool loads ms through maps.Load, as the server loads maps.json.
+func loadPool(t *testing.T, ms ...maps.Map) *maps.Pool {
 	t.Helper()
-	def := []maps.Spawn{{ID: "P1", X: 160, Y: 270}, {ID: "P2", X: 800, Y: 270, Heading: math.Pi}}
-	pool := []maps.Map{
-		{ID: "open-table", Name: "Open table", Surface: "wood", Spawns: def, Obstacles: []maps.Obstacle{}},
-		{ID: "center-block", Name: "Center block", Surface: "tile", Spawns: def,
-			Obstacles: []maps.Obstacle{{X: 480, Y: 270, Length: 120, Width: 120}}},
-		{ID: "offset", Name: "Offset", Surface: "wood",
-			Spawns: []maps.Spawn{{ID: "P1", X: 140, Y: 400}, {ID: "P2", X: 820, Y: 140, Heading: math.Pi}}},
-	}
-	b, err := json.Marshal(map[string]any{"maps": pool})
+	b, err := json.Marshal(map[string]any{"maps": ms})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,6 +29,19 @@ func testPool(t *testing.T) *maps.Pool {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// testPool is a small pool in the maps.json format: a plain map, one with a
+// prop (x 420..540, y 210..330) and one with its own spawns.
+func testPool(t *testing.T) *maps.Pool {
+	t.Helper()
+	return loadPool(t,
+		maps.Map{ID: "open-table", Name: "Open table", Surface: "wood", Spawns: defaultSpawns, Obstacles: []maps.Obstacle{}},
+		maps.Map{ID: "center-block", Name: "Center block", Surface: "tile", Spawns: defaultSpawns,
+			Obstacles: []maps.Obstacle{{X: 480, Y: 270, Length: 120, Width: 120}}},
+		maps.Map{ID: "offset", Name: "Offset", Surface: "wood",
+			Spawns: []maps.Spawn{{ID: "P1", X: 140, Y: 400}, {ID: "P2", X: 820, Y: 140, Heading: math.Pi}}},
+	)
 }
 
 func mapConfig(t *testing.T, defaultMap string) Config {
@@ -152,20 +159,10 @@ func TestRandomMapsNeverRepeat(t *testing.T) {
 // A map with random props gets a fresh layout every round, even when the host
 // locks it, and the simulation's boxes are exactly the ones sent to the browsers.
 func TestRandomPropsMoveEveryRound(t *testing.T) {
-	def := []maps.Spawn{{ID: "P1", X: 160, Y: 270}, {ID: "P2", X: 800, Y: 270, Heading: math.Pi}}
-	pool := []maps.Map{{ID: "scattered-bars", Name: "Scattered bars", Surface: "wood", Spawns: def,
-		Obstacles: []maps.Obstacle{},
-		Random:    &maps.Random{Count: 3, Shapes: []maps.Shape{{Length: 160, Width: 26}}, Turn: true}}}
-	b, err := json.Marshal(map[string]any{"maps": pool})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := maps.Load(fstest.MapFS{"maps.json": {Data: b}}, "maps.json", game.DefaultConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg := mapConfig(t, "scattered-bars")
-	cfg.Maps = p
+	cfg.Maps = loadPool(t, maps.Map{ID: "scattered-bars", Name: "Scattered bars", Surface: "wood",
+		Spawns: defaultSpawns, Obstacles: []maps.Obstacle{},
+		Random: &maps.Random{Count: 3, Shapes: []maps.Shape{{Length: 160, Width: 26}}, Turn: true}})
 	r, err := New(cfg, measure.NewLog(&sink{}))
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +189,7 @@ func TestRandomPropsMoveEveryRound(t *testing.T) {
 		if len(obs) != 3 || len(r.world.Boxes) != 3 {
 			t.Fatalf("round %d: %d obstacles sent, %d in the simulation; want 3 and 3", round, len(obs), len(r.world.Boxes))
 		}
-		placed := maps.Map{ID: "check", Name: "check", Surface: "wood", Spawns: def}
+		placed := maps.Map{ID: "check", Name: "check", Surface: "wood", Spawns: defaultSpawns}
 		for i, v := range obs {
 			o := v.(map[string]any)
 			want := game.Box{X: num(o, "x"), Y: num(o, "y"), Length: num(o, "length"), Width: num(o, "width")}
