@@ -84,7 +84,7 @@ new `runId` keeps old rounds from looking stale.
 | `fire` | `roundId` | Once per Space press (key repeat ignored). |
 | `setDelay` | `delayMs` (0/100/200) | Host changes the selector while waiting or finished. Accepted: both players get a `lobby` with the new `nextDelay`. Refused (guest, during play, value not offered): only the sender gets a `lobby` with the unchanged `nextDelay` and a `message`. |
 | `restart` | `roundId` (the finished round), `delayMs` | Host clicks Restart. The button disables itself until the next `start`/`lobby`. The new round uses `nextMap`. |
-| `setMap` | `mapId` (a map ID or `"random"`) | Host chooses the next round's map while waiting or finished. Accepted: both players get a `lobby` with the new `nextMap`. Refused (guest, during play, unknown map, no map pool): only the sender gets a `lobby` with the unchanged `nextMap` and a `message`. No client control yet (Holden); until then use the server's `-map` flag. |
+| `setMap` | `mapId` (a map ID or `"random"`) | Host chooses the next round's map while waiting or finished. Accepted: both players get a `lobby` with the new `nextMap`. Refused (guest, during play, unknown map, no map pool): only the sender gets a `lobby` with the unchanged `nextMap` and a `message`. The host picks it from the "Next round's map" selector on the waiting screen and the scorecard (three maps and Random); the selector shows the echoed `nextMap`. |
 | `bounceDrawn` | `runId`, `roundId`, `bounceId` | Once per cue, right after the animation frame that first draws it returns from its canvas calls. |
 
 The client sends no timestamps. The server supplies the player identity from the socket and the

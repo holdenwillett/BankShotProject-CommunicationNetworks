@@ -40,6 +40,7 @@
     runId: null,
     room: 'waiting', // waiting | playing | finished (server's room status)
     nextDelay: 0, // server-echoed delay for the next round
+    nextMap: null, // server-echoed map ID or 'random' for the next round; null: no map pool
     notice: '', // latest server message (refused delay, opponent left, ...)
     titleMsg: '',
     screen: null, // title | waiting | playing | result
@@ -204,6 +205,7 @@
         st.isHost = !!msg.host;
         if (msg.room) st.room = msg.room;
         if (ALLOWED_DELAYS.includes(msg.nextDelay)) st.nextDelay = msg.nextDelay;
+        st.nextMap = typeof msg.nextMap === 'string' ? msg.nextMap : null;
         st.notice = '';
         break;
 
@@ -225,6 +227,7 @@
           st.room = msg.room;
         }
         if (ALLOWED_DELAYS.includes(msg.nextDelay)) st.nextDelay = msg.nextDelay;
+        if (typeof msg.nextMap === 'string') st.nextMap = msg.nextMap;
         st.restartSent = false;
         st.notice = msg.message || '';
         break;
@@ -523,14 +526,23 @@
       $('result-msg').textContent = st.notice;
     }
 
-    // The single delay selector lives wherever the host needs it.
-    const field = $('delay-field');
+    // The single delay and map selectors live wherever the host needs them.
     const slot = screen === 'result' ? $('result-delay-slot') : $('wait-delay-slot');
+    const hostMenu = st.isHost && (screen === 'waiting' || screen === 'result');
+    const field = $('delay-field');
     if (field.parentElement !== slot) slot.append(field);
-    field.hidden = !(st.isHost && (screen === 'waiting' || screen === 'result'));
+    field.hidden = !hostMenu;
     const sel = $('delay-select');
     if (document.activeElement !== sel) sel.value = String(st.nextDelay);
     sel.disabled = st.room === 'playing';
+
+    // Map selector: hidden when the server has no map pool (no nextMap).
+    const mapField = $('map-field');
+    if (mapField.parentElement !== slot) slot.append(mapField);
+    mapField.hidden = !hostMenu || st.nextMap === null;
+    const mapSel = $('map-select');
+    if (st.nextMap !== null && document.activeElement !== mapSel) mapSel.value = st.nextMap;
+    mapSel.disabled = st.room === 'playing';
 
     if (screen !== prev) moveFocus(screen);
   }
@@ -552,6 +564,13 @@
     const v = Number(e.target.value);
     if (ALLOWED_DELAYS.includes(v)) send({ type: 'setDelay', delayMs: v });
     // No updateScreens() here: the select keeps the choice until the lobby echo.
+  });
+
+  // Same pattern for the map. Blur after sending so the lobby echo (or a
+  // refusal's unchanged nextMap) is what the selector shows next.
+  $('map-select').addEventListener('change', (e) => {
+    send({ type: 'setMap', mapId: e.target.value });
+    e.target.blur();
   });
 
   $('restart-btn').addEventListener('click', () => {
